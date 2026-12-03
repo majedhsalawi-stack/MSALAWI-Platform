@@ -189,6 +189,31 @@ public sealed class PostgresPersistenceTests
         var duplicateUnit = await Assert.ThrowsAsync<PostgresException>(() =>
             writer.CreateAsync(identity, TenantId.From(a), input, default));
         Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicateUnit.SqlState);
+        // Force audit insertion to fail and verify that the unit is not persisted.
+        await Execute("""
+            CREATE FUNCTION test_reject_unit_audit() RETURNS trigger LANGUAGE plpgsql AS $
+            BEGIN
+                IF NEW."Action" = 'organization.unit.created' THEN
+                    RAISE EXCEPTION 'Injected audit failure' USING ERRCODE = '23514';
+                END IF;
+                RETURN NEW;
+            END;
+            $;
+            CREATE TRIGGER test_reject_unit_audit BEFORE INSERT ON audit_events
+                FOR EACH ROW EXECUTE FUNCTION test_reject_unit_audit();
+            """);
+        try
+        {
+            var auditFailure = await Assert.ThrowsAsync<PostgresException>(() =>
+                writer.CreateAsync(identity, TenantId.From(a), input with { Code = "ROLLBACK" }, default));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, auditFailure.SqlState);
+            Assert.DoesNotContain((await units.ListAsync(identity, TenantId.From(a), default))!,
+                x => x.Code == "ROLLBACK");
+        }
+        finally
+        {
+            await Execute("DROP TRIGGER test_reject_unit_audit ON audit_events; DROP FUNCTION test_reject_unit_audit();");
+        }
         var update = new UpdateOrganizationUnit(null, "OPS", "العمليات", "Operations", "department", false);
         Assert.False(await writer.UpdateAsync(identity, TenantId.From(a), created.Value, update, default));
         await Execute("INSERT INTO role_permissions (tenant_id,role_id,permission) VALUES (@a,@r,'organization.units.update')");
