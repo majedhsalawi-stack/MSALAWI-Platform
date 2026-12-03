@@ -28,6 +28,8 @@ if (authenticationEnabled)
     builder.Services.AddScoped<VerifiedPermissionService>();
     builder.Services.AddScoped<OrganizationDirectory>();
     builder.Services.AddScoped<OrganizationUnitDirectory>();
+    builder.Services.AddScoped<JobTitleDirectory>();
+    builder.Services.AddScoped<PositionDirectory>();
 }
 
 var app = builder.Build();
@@ -65,6 +67,28 @@ if (authenticationEnabled)
         if (tenantId == Guid.Empty) return Results.BadRequest();
         var units = await directory.ListAsync(verified, TenantId.From(tenantId), cancellationToken);
         return units is null ? Results.Forbid() : Results.Ok(units);
+    }).RequireAuthorization();
+
+    app.MapGet("/api/organizations/{tenantId:guid}/job-titles", async (
+        Guid tenantId, IVerifiedIdentityContext identity, JobTitleDirectory directory,
+        CancellationToken cancellationToken) =>
+    {
+        var verified = identity.GetIdentity();
+        if (verified is null) return Results.Unauthorized();
+        if (tenantId == Guid.Empty) return Results.BadRequest();
+        var titles = await directory.ListAsync(verified, TenantId.From(tenantId), cancellationToken);
+        return titles is null ? Results.Forbid() : Results.Ok(titles);
+    }).RequireAuthorization();
+
+    app.MapGet("/api/organizations/{tenantId:guid}/positions", async (
+        Guid tenantId, IVerifiedIdentityContext identity, PositionDirectory directory,
+        CancellationToken cancellationToken) =>
+    {
+        var verified = identity.GetIdentity();
+        if (verified is null) return Results.Unauthorized();
+        if (tenantId == Guid.Empty) return Results.BadRequest();
+        var positions = await directory.ListAsync(verified, TenantId.From(tenantId), cancellationToken);
+        return positions is null ? Results.Forbid() : Results.Ok(positions);
     }).RequireAuthorization();
 
     // A requested organization is never trusted without a live permission check.
