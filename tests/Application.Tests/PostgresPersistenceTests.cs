@@ -185,6 +185,13 @@ public sealed class PostgresPersistenceTests
         var unit = Assert.Single((await units.ListAsync(identity, TenantId.From(a), default))!);
         Assert.Equal("HQ", unit.Code);
         Assert.Null(await units.ListAsync(identity, TenantId.From(b), default));
+        var positions = new PositionDirectory(dataSource);
+        Assert.Null(await positions.ListAsync(identity, TenantId.From(a), default));
+        await Execute("INSERT INTO role_permissions (tenant_id,role_id,permission) VALUES (@a,@r,'organization.positions.read')");
+        var positionList = (await positions.ListAsync(identity, TenantId.From(a), default))!;
+        Assert.Equal(2, positionList.Count);
+        Assert.All(positionList, p => Assert.Equal("Director", p.TitleEn));
+        Assert.Null(await positions.ListAsync(identity, TenantId.From(b), default));
         var writer = new OrganizationUnitWriter(dataSource);
         var input = new CreateOrganizationUnit(role, "OPS", "العمليات", "Operations", "department");
         Assert.Null(await writer.CreateAsync(identity, TenantId.From(a), input, default));
@@ -259,6 +266,7 @@ public sealed class PostgresPersistenceTests
             Assert.Equal(1L, (long)(await auditUpdate.ExecuteScalarAsync())!);
         }
         await Execute("UPDATE role_assignments SET active=false WHERE tenant_id=@a AND user_id=@u AND role_id=@r");
+        Assert.Null(await positions.ListAsync(identity, TenantId.From(a), default));
         Assert.False(await lookup.AllowsAsync(identity, TenantId.From(a), "people.read", default));
         Assert.Empty(await directory.ListAsync(identity, default));
         Assert.Null(await units.ListAsync(identity, TenantId.From(a), default));
