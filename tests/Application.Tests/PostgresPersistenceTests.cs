@@ -90,6 +90,7 @@ public sealed class PostgresPersistenceTests
             GRANT SELECT ON public.organizations, public.user_accounts,
                 public.organization_memberships, public.tenant_roles,
                 public.role_permissions, public.role_assignments TO msalawi_runtime;
+            GRANT SELECT ON public.organization_units, public.job_titles, public.positions TO msalawi_runtime;
             SET LOCAL ROLE msalawi_runtime;
             """);
         await using var check = new NpgsqlCommand("""
@@ -99,6 +100,16 @@ public sealed class PostgresPersistenceTests
                 AND NOT has_table_privilege(current_user, 'public.audit_events', 'TRUNCATE')
                 AND has_table_privilege(current_user, 'public.people', 'INSERT')
                 AND NOT has_table_privilege(current_user, 'public.role_assignments', 'INSERT')
+                AND has_table_privilege(current_user, 'public.organization_units', 'SELECT')
+                AND has_table_privilege(current_user, 'public.job_titles', 'SELECT')
+                AND has_table_privilege(current_user, 'public.positions', 'SELECT')
+                AND NOT has_table_privilege(current_user, 'public.organization_units', 'UPDATE')
+                AND NOT has_table_privilege(current_user, 'public.job_titles', 'INSERT')
+                AND NOT has_table_privilege(current_user, 'public.job_titles', 'UPDATE')
+                AND NOT has_table_privilege(current_user, 'public.job_titles', 'DELETE')
+                AND NOT has_table_privilege(current_user, 'public.positions', 'INSERT')
+                AND NOT has_table_privilege(current_user, 'public.positions', 'UPDATE')
+                AND NOT has_table_privilege(current_user, 'public.positions', 'DELETE')
             """, db, transaction);
         Assert.True(await check.ExecuteScalarAsync() is true);
         await Execute("SAVEPOINT denied_write");
@@ -106,6 +117,19 @@ public sealed class PostgresPersistenceTests
             Execute("DELETE FROM public.audit_events WHERE false"));
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
         await Execute("ROLLBACK TO SAVEPOINT denied_write");
+        await Execute("SELECT id FROM public.job_titles LIMIT 1");
+        await Execute("SELECT id FROM public.positions LIMIT 1");
+        foreach (var statement in new[] {
+            "UPDATE public.job_titles SET active=false WHERE false",
+            "DELETE FROM public.positions WHERE false",
+            "UPDATE public.organization_units SET active=false WHERE false" })
+        {
+            await Execute("SAVEPOINT denied_directory_write");
+            var rejected = await Assert.ThrowsAsync<PostgresException>(() => Execute(statement));
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, rejected.SqlState);
+            await Execute("ROLLBACK TO SAVEPOINT denied_directory_write");
+            await Execute("RELEASE SAVEPOINT denied_directory_write");
+        }
         await transaction.RollbackAsync();
     }
 
