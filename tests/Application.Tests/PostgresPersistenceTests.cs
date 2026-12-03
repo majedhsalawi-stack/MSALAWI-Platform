@@ -189,10 +189,36 @@ public sealed class PostgresPersistenceTests
         var duplicateUnit = await Assert.ThrowsAsync<PostgresException>(() =>
             writer.CreateAsync(identity, TenantId.From(a), input, default));
         Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicateUnit.SqlState);
+        var update = new UpdateOrganizationUnit(null, "OPS", "العمليات", "Operations", "department", false);
+        Assert.False(await writer.UpdateAsync(identity, TenantId.From(a), created.Value, update, default));
+        await Execute("INSERT INTO role_permissions (tenant_id,role_id,permission) VALUES (@a,@r,'organization.units.update')");
+        Assert.False(await writer.UpdateAsync(identity, TenantId.From(b), created.Value, update, default));
+        Assert.False(await writer.UpdateAsync(identity, TenantId.From(a), Guid.NewGuid(), update, default));
+        var cycleUpdate = await Assert.ThrowsAsync<PostgresException>(() =>
+            writer.UpdateAsync(identity, TenantId.From(a), role,
+                new UpdateOrganizationUnit(created.Value, "HQ", "الإدارة", "Head Office", "department", true), default));
+        Assert.Equal(PostgresErrorCodes.CheckViolation, cycleUpdate.SqlState);
+        Assert.True(await writer.UpdateAsync(identity, TenantId.From(a), created.Value, update, default));
+        var updated = Assert.Single((await units.ListAsync(identity, TenantId.From(a), default))!,
+            x => x.Id == created.Value);
+        Assert.Null(updated.ParentId);
+        Assert.False(updated.Active);
+        await using (var auditUpdate = new NpgsqlCommand("""
+            SELECT count(*) FROM audit_events
+            WHERE "TenantId"=@tenant AND "ResourceId"=@resource
+              AND "ActorId"=@actor AND "Action"='organization.unit.updated'
+            """, db))
+        {
+            auditUpdate.Parameters.AddWithValue("tenant", a);
+            auditUpdate.Parameters.AddWithValue("resource", created.Value.ToString());
+            auditUpdate.Parameters.AddWithValue("actor", user.ToString());
+            Assert.Equal(1L, (long)(await auditUpdate.ExecuteScalarAsync())!);
+        }
         await Execute("UPDATE role_assignments SET active=false WHERE tenant_id=@a AND user_id=@u AND role_id=@r");
         Assert.False(await lookup.AllowsAsync(identity, TenantId.From(a), "people.read", default));
         Assert.Empty(await directory.ListAsync(identity, default));
         Assert.Null(await units.ListAsync(identity, TenantId.From(a), default));
         Assert.Null(await writer.CreateAsync(identity, TenantId.From(a), input with { Code = "REVOKED" }, default));
+        Assert.False(await writer.UpdateAsync(identity, TenantId.From(a), created.Value, update with { Active = true }, default));
     }
 }
