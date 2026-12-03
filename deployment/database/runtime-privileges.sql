@@ -1,0 +1,18 @@
+-- Run as migration owner after migrations, against the intended database.
+-- Provision msalawi_runtime LOGIN and its secret separately.
+BEGIN;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+REVOKE ALL ON TABLE public.people, public.audit_events, public.organizations,
+    public.user_accounts, public.organization_memberships, public.tenant_roles,
+    public.role_permissions, public.role_assignments FROM PUBLIC, msalawi_runtime;
+GRANT USAGE ON SCHEMA public TO msalawi_runtime;
+GRANT SELECT, INSERT ON public.people TO msalawi_runtime;
+GRANT SELECT, INSERT ON public.audit_events TO msalawi_runtime;
+GRANT SELECT ON public.organizations, public.user_accounts,
+    public.organization_memberships, public.tenant_roles,
+    public.role_permissions, public.role_assignments TO msalawi_runtime;
+REVOKE ALL ON TABLE public.organization_units FROM PUBLIC, msalawi_runtime;
+GRANT SELECT ON public.organization_units TO msalawi_runtime;
+REVOKE ALL ON public.job_titles, public.positions FROM PUBLIC, msalawi_runtime;
+GRANT SELECT ON public.job_titles, public.positions TO msalawi_runtime;
+COMMIT;
