@@ -43,6 +43,7 @@ public sealed class PostgresPersistenceTests
             Assert.Contains("20261203000100_InitialInstitutional", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261203000200_IdentityStorage", await db.Database.GetAppliedMigrationsAsync());
             await VerifyIdentityConstraints(connection);
+            await VerifyRuntimePrivileges(connection);
             Assert.Contains("20261203000300_AuditAppendOnly", await db.Database.GetAppliedMigrationsAsync());
             await new EfPersonRepository(db, new ActorContext()).AddAsync(person, default);
         }
@@ -69,6 +70,42 @@ public sealed class PostgresPersistenceTests
             db.AuditEvents.Remove(audit);
             await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveChangesAsync());
         }
+    }
+
+    private static async Task VerifyRuntimePrivileges(string connection)
+    {
+        await using var db = new NpgsqlConnection(connection);
+        await db.OpenAsync();
+        await using var transaction = await db.BeginTransactionAsync();
+        async Task Execute(string sql)
+        {
+            await using var command = new NpgsqlCommand(sql, db, transaction);
+            await command.ExecuteNonQueryAsync();
+        }
+        await Execute("CREATE ROLE msalawi_runtime NOLOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT");
+        await Execute("""
+            GRANT USAGE ON SCHEMA public TO msalawi_runtime;
+            GRANT SELECT, INSERT ON public.people, public.audit_events TO msalawi_runtime;
+            GRANT SELECT ON public.organizations, public.user_accounts,
+                public.organization_memberships, public.tenant_roles,
+                public.role_permissions, public.role_assignments TO msalawi_runtime;
+            SET LOCAL ROLE msalawi_runtime;
+            """);
+        await using var check = new NpgsqlCommand("""
+            SELECT has_table_privilege(current_user, 'public.audit_events', 'INSERT')
+                AND NOT has_table_privilege(current_user, 'public.audit_events', 'UPDATE')
+                AND NOT has_table_privilege(current_user, 'public.audit_events', 'DELETE')
+                AND NOT has_table_privilege(current_user, 'public.audit_events', 'TRUNCATE')
+                AND has_table_privilege(current_user, 'public.people', 'INSERT')
+                AND NOT has_table_privilege(current_user, 'public.role_assignments', 'INSERT')
+            """, db, transaction);
+        Assert.True(await check.ExecuteScalarAsync() is true);
+        await Execute("SAVEPOINT denied_write");
+        var denied = await Assert.ThrowsAsync<PostgresException>(() =>
+            Execute("DELETE FROM public.audit_events WHERE false"));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
+        await Execute("ROLLBACK TO SAVEPOINT denied_write");
+        await transaction.RollbackAsync();
     }
 
     private static async Task VerifyIdentityConstraints(string connection)
