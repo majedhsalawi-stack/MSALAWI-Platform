@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using MSALAWI.Domain.IdentityPerson;
 using MSALAWI.Infrastructure.Persistence;
 using MSALAWI.Shared.Auditing;
@@ -32,16 +31,14 @@ public sealed class PostgresPersistenceTests
                 throw new InvalidOperationException("PostgreSQL test connection required in CI.");
             return;
         }
-        var options = new DbContextOptionsBuilder<MsalawiDbContext>().UseNpgsql(connection)
-            // Temporary test-only exception until the initial model snapshot is generated.
-            .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)).Options;
+        var options = new DbContextOptionsBuilder<MsalawiDbContext>().UseNpgsql(connection).Options;
         var a = TenantId.New();
         var b = TenantId.New();
         var person = Person.Create(a, "Integration Person", null).Value!;
         await using (var db = new MsalawiDbContext(options, new TenantContext(a)))
         {
             // Explicit migration application on the disposable CI database.
-            // Snapshot validation remains a separate gate until tooling is configured.
+            Assert.False(db.Database.HasPendingModelChanges());
             await db.Database.MigrateAsync();
             Assert.Contains("20261203000100_InitialInstitutional", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261203000200_IdentityStorage", await db.Database.GetAppliedMigrationsAsync());
