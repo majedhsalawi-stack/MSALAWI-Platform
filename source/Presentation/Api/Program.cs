@@ -1,4 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using MSALAWI.Application.Access;
+using MSALAWI.Presentation.Api.Security;
+using Npgsql;
 using MSALAWI.Application;
 using MSALAWI.Infrastructure.Persistence;
 using MSALAWI.Shared.Tenancy;
@@ -16,10 +19,32 @@ builder.Services.AddScoped<IPersonRepository, EfPersonRepository>();
 builder.Services.AddScoped<CreatePersonHandler>();
 builder.Services.AddProblemDetails();
 
+var authenticationEnabled = builder.Configuration.GetValue<bool>("Authentication:Enabled");
+if (authenticationEnabled)
+{
+    builder.Services.AddInstitutionalAuthentication(builder.Configuration);
+    builder.Services.AddSingleton<NpgsqlDataSource>(_ => NpgsqlDataSource.Create(connectionString));
+    builder.Services.AddScoped<IPermissionLookup, PostgresPermissionLookup>();
+    builder.Services.AddScoped<VerifiedPermissionService>();
+}
+
 var app = builder.Build();
 
 app.UseExceptionHandler();
 app.UseHttpsRedirection();
+
+if (authenticationEnabled)
+{
+    app.UseAuthentication();
+    app.UseAuthorization();
+
+    // Diagnostic endpoint only: no tenant data or write access.
+    app.MapGet("/api/security/session", (IVerifiedIdentityContext identity) =>
+        identity.GetIdentity() is not null
+            ? Results.NoContent()
+            : Results.Unauthorized())
+        .RequireAuthorization();
+}
 
 app.MapGet("/health", () => Results.Ok(new
 {
