@@ -27,6 +27,7 @@ if (authenticationEnabled)
     builder.Services.AddScoped<IPermissionLookup, PostgresPermissionLookup>();
     builder.Services.AddScoped<VerifiedPermissionService>();
     builder.Services.AddScoped<OrganizationDirectory>();
+    builder.Services.AddScoped<OrganizationUnitDirectory>();
 }
 
 var app = builder.Build();
@@ -53,6 +54,17 @@ if (authenticationEnabled)
         var verified = identity.GetIdentity();
         if (verified is null) return Results.Unauthorized();
         return Results.Ok(await directory.ListAsync(verified, cancellationToken));
+    }).RequireAuthorization();
+
+    app.MapGet("/api/organizations/{tenantId:guid}/units", async (
+        Guid tenantId, IVerifiedIdentityContext identity, OrganizationUnitDirectory directory,
+        CancellationToken cancellationToken) =>
+    {
+        var verified = identity.GetIdentity();
+        if (verified is null) return Results.Unauthorized();
+        if (tenantId == Guid.Empty) return Results.BadRequest();
+        var units = await directory.ListAsync(verified, TenantId.From(tenantId), cancellationToken);
+        return units is null ? Results.Forbid() : Results.Ok(units);
     }).RequireAuthorization();
 
     // A requested organization is never trusted without a live permission check.
