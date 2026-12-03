@@ -146,7 +146,13 @@ public sealed class PostgresPersistenceTests
         Assert.True(await lookup.AllowsAsync(identity, TenantId.From(a), "people.read", default));
         Assert.False(await lookup.AllowsAsync(identity, TenantId.From(b), "people.read", default));
         Assert.False(await lookup.AllowsAsync(identity, TenantId.From(a), "people.create", default));
+        await Execute("INSERT INTO role_permissions (tenant_id,role_id,permission) VALUES (@a,@r,'organization.read')");
+        var directory = new OrganizationDirectory(dataSource);
+        var organization = Assert.Single(await directory.ListAsync(identity, default));
+        Assert.Equal(a, organization.Id);
+        Assert.Equal("A", organization.NameEn);
         await Execute("UPDATE role_assignments SET active=false WHERE tenant_id=@a AND user_id=@u AND role_id=@r");
         Assert.False(await lookup.AllowsAsync(identity, TenantId.From(a), "people.read", default));
+        Assert.Empty(await directory.ListAsync(identity, default));
     }
 }

@@ -26,6 +26,7 @@ if (authenticationEnabled)
     builder.Services.AddSingleton<NpgsqlDataSource>(_ => NpgsqlDataSource.Create(connectionString));
     builder.Services.AddScoped<IPermissionLookup, PostgresPermissionLookup>();
     builder.Services.AddScoped<VerifiedPermissionService>();
+    builder.Services.AddScoped<OrganizationDirectory>();
 }
 
 var app = builder.Build();
@@ -44,6 +45,15 @@ if (authenticationEnabled)
             ? Results.NoContent()
             : Results.Unauthorized())
         .RequireAuthorization();
+
+    app.MapGet("/api/organizations", async (
+        IVerifiedIdentityContext identity, OrganizationDirectory directory,
+        CancellationToken cancellationToken) =>
+    {
+        var verified = identity.GetIdentity();
+        if (verified is null) return Results.Unauthorized();
+        return Results.Ok(await directory.ListAsync(verified, cancellationToken));
+    }).RequireAuthorization();
 
     // A requested organization is never trusted without a live permission check.
     app.MapGet("/api/organizations/{tenantId:guid}/access", async (
