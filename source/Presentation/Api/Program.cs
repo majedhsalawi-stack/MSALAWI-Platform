@@ -44,6 +44,18 @@ if (authenticationEnabled)
             ? Results.NoContent()
             : Results.Unauthorized())
         .RequireAuthorization();
+
+    // A requested organization is never trusted without a live permission check.
+    app.MapGet("/api/organizations/{tenantId:guid}/access", async (
+        Guid tenantId, IVerifiedIdentityContext identity,
+        VerifiedPermissionService permissions, CancellationToken cancellationToken) =>
+    {
+        if (identity.GetIdentity() is null) return Results.Unauthorized();
+        if (tenantId == Guid.Empty) return Results.BadRequest();
+        var allowed = await permissions.AllowsAsync(
+            TenantId.From(tenantId), "organization.read", cancellationToken);
+        return allowed ? Results.NoContent() : Results.Forbid();
+    }).RequireAuthorization();
 }
 
 app.MapGet("/health", () => Results.Ok(new
