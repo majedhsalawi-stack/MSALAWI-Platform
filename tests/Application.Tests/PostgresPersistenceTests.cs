@@ -5,6 +5,7 @@ using MSALAWI.Infrastructure.Persistence;
 using MSALAWI.Shared.Auditing;
 using MSALAWI.Shared.Tenancy;
 using Xunit;
+using Npgsql;
 
 namespace MSALAWI.Application.Tests;
 
@@ -42,6 +43,8 @@ public sealed class PostgresPersistenceTests
             // Snapshot validation remains a separate gate until tooling is configured.
             await db.Database.MigrateAsync();
             Assert.Contains("20261203000100_InitialInstitutional", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Contains("20261203000200_IdentityStorage", await db.Database.GetAppliedMigrationsAsync());
+            await VerifyIdentityConstraints(connection);
             await new EfPersonRepository(db, new ActorContext()).AddAsync(person, default);
         }
         await using (var db = new MsalawiDbContext(options, new TenantContext(b)))
@@ -61,5 +64,39 @@ public sealed class PostgresPersistenceTests
             db.AuditEvents.Remove(audit);
             await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveChangesAsync());
         }
+    }
+
+    private static async Task VerifyIdentityConstraints(string connection)
+    {
+        await using var db = new NpgsqlConnection(connection);
+        await db.OpenAsync();
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        var user = Guid.NewGuid();
+        var role = Guid.NewGuid();
+        async Task Execute(string sql)
+        {
+            await using var command = new NpgsqlCommand(sql, db);
+            command.Parameters.AddWithValue("a", a);
+            command.Parameters.AddWithValue("b", b);
+            command.Parameters.AddWithValue("u", user);
+            command.Parameters.AddWithValue("r", role);
+            await command.ExecuteNonQueryAsync();
+        }
+        await Execute("INSERT INTO organizations (id,name_ar,name_en) VALUES (@a,'أ','A'),(@b,'ب','B')");
+        await Execute("INSERT INTO user_accounts (id,issuer,subject) VALUES (@u,'test-issuer',CAST(@u AS text))");
+        await Execute("INSERT INTO organization_memberships (tenant_id,user_id) VALUES (@a,@u),(@b,@u)");
+        await Execute("INSERT INTO tenant_roles (tenant_id,id,name) VALUES (@a,@r,'Reader')");
+        await Execute("INSERT INTO role_permissions (tenant_id,role_id,permission) VALUES (@a,@r,'people.read')");
+        await Execute("INSERT INTO role_assignments (tenant_id,user_id,role_id) VALUES (@a,@u,@r)");
+        var crossTenant = await Assert.ThrowsAsync<PostgresException>(() =>
+            Execute("INSERT INTO role_assignments (tenant_id,user_id,role_id) VALUES (@b,@u,@r)"));
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, crossTenant.SqlState);
+        var wildcard = await Assert.ThrowsAsync<PostgresException>(() =>
+            Execute("INSERT INTO role_permissions (tenant_id,role_id,permission) VALUES (@a,@r,'*')"));
+        Assert.Equal(PostgresErrorCodes.CheckViolation, wildcard.SqlState);
+        var duplicate = await Assert.ThrowsAsync<PostgresException>(() =>
+            Execute("INSERT INTO user_accounts (id,issuer,subject) VALUES (@r,'test-issuer',CAST(@u AS text))"));
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicate.SqlState);
     }
 }
