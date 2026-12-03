@@ -43,6 +43,7 @@ public sealed class PostgresPersistenceTests
             Assert.Contains("20261203000100_InitialInstitutional", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261203000200_IdentityStorage", await db.Database.GetAppliedMigrationsAsync());
             await VerifyIdentityConstraints(connection);
+            Assert.Contains("20261203000300_AuditAppendOnly", await db.Database.GetAppliedMigrationsAsync());
             await new EfPersonRepository(db, new ActorContext()).AddAsync(person, default);
         }
         await using (var db = new MsalawiDbContext(options, new TenantContext(b)))
@@ -59,6 +60,12 @@ public sealed class PostgresPersistenceTests
             var audit = await db.AuditEvents.SingleAsync();
             Assert.Equal(person.Id.ToString(), audit.ResourceId);
             Assert.Equal("integration-test-actor", audit.ActorId);
+            await using var sql = new NpgsqlConnection(connection);
+            await sql.OpenAsync();
+            await using var command = new NpgsqlCommand("DELETE FROM audit_events WHERE \"TenantId\" = @tenant", sql);
+            command.Parameters.AddWithValue("tenant", a.Value);
+            var denied = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+            Assert.Equal("55000", denied.SqlState);
             db.AuditEvents.Remove(audit);
             await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveChangesAsync());
         }
