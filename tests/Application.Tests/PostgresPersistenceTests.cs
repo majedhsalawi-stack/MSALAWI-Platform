@@ -42,6 +42,7 @@ public sealed class PostgresPersistenceTests
             await db.Database.MigrateAsync();
             Assert.Contains("20261203000100_InitialInstitutional", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261203000200_IdentityStorage", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Contains("20261203000600_JobTitlesAndPositions", await db.Database.GetAppliedMigrationsAsync());
             await VerifyIdentityConstraints(connection);
             await VerifyRuntimePrivileges(connection);
             Assert.Contains("20261203000300_AuditAppendOnly", await db.Database.GetAppliedMigrationsAsync());
@@ -135,6 +136,24 @@ public sealed class PostgresPersistenceTests
             Execute("UPDATE organization_units SET parent_id=@u WHERE tenant_id=@a AND id=@r"));
         Assert.Equal(PostgresErrorCodes.CheckViolation, cycle.SqlState);
         await Execute("DELETE FROM organization_units WHERE tenant_id=@a AND id=@u");
+        await Execute("INSERT INTO organization_units (tenant_id,id,code,name_ar,name_en,unit_type) VALUES (@b,@r,'HQ','الإدارة','Head Office','department')");
+        await Execute("INSERT INTO job_titles (tenant_id,id,code,name_ar,name_en) VALUES (@a,@u,'DIRECTOR','مدير','Director')");
+        await Execute("INSERT INTO positions (tenant_id,id,unit_id,job_title_id,code) VALUES (@a,@u,@r,@u,'P01')");
+        var foreignTitle = await Assert.ThrowsAsync<PostgresException>(() =>
+            Execute("INSERT INTO positions (tenant_id,id,unit_id,job_title_id,code) VALUES (@b,@u,@r,@u,'P01')"));
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, foreignTitle.SqlState);
+        await Execute("INSERT INTO job_titles (tenant_id,id,code,name_ar,name_en) VALUES (@b,@r,'DIRECTOR','مدير','Director')");
+        var foreignUnit = await Assert.ThrowsAsync<PostgresException>(() =>
+            Execute("INSERT INTO positions (tenant_id,id,unit_id,job_title_id,code) VALUES (@b,@u,@u,@r,'P01')"));
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, foreignUnit.SqlState);
+        await Execute("INSERT INTO positions (tenant_id,id,unit_id,job_title_id,code) VALUES (@b,@u,@r,@r,'P01')");
+        var duplicateTitleCode = await Assert.ThrowsAsync<PostgresException>(() =>
+            Execute("INSERT INTO job_titles (tenant_id,id,code,name_ar,name_en) VALUES (@a,@r,'DIRECTOR','مدير','Director')"));
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicateTitleCode.SqlState);
+        var duplicatePositionCode = await Assert.ThrowsAsync<PostgresException>(() =>
+            Execute("INSERT INTO positions (tenant_id,id,unit_id,job_title_id,code) VALUES (@a,@r,@r,@u,'P01')"));
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicatePositionCode.SqlState);
+        await Execute("INSERT INTO positions (tenant_id,id,unit_id,job_title_id,code) VALUES (@a,@r,@r,@u,'P02')");
         await Execute("INSERT INTO user_accounts (id,issuer,subject) VALUES (@u,'test-issuer',CAST(@u AS text))");
         await Execute("INSERT INTO organization_memberships (tenant_id,user_id) VALUES (@a,@u),(@b,@u)");
         await Execute("INSERT INTO tenant_roles (tenant_id,id,name) VALUES (@a,@r,'Reader')");
