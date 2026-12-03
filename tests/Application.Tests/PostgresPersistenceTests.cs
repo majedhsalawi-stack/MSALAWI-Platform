@@ -166,9 +166,33 @@ public sealed class PostgresPersistenceTests
         var unit = Assert.Single((await units.ListAsync(identity, TenantId.From(a), default))!);
         Assert.Equal("HQ", unit.Code);
         Assert.Null(await units.ListAsync(identity, TenantId.From(b), default));
+        var writer = new OrganizationUnitWriter(dataSource);
+        var input = new CreateOrganizationUnit(role, "OPS", "العمليات", "Operations", "department");
+        Assert.Null(await writer.CreateAsync(identity, TenantId.From(a), input, default));
+        await Execute("INSERT INTO role_permissions (tenant_id,role_id,permission) VALUES (@a,@r,'organization.units.create')");
+        Assert.Null(await writer.CreateAsync(identity, TenantId.From(b), input, default));
+        var created = await writer.CreateAsync(identity, TenantId.From(a), input, default);
+        Assert.NotNull(created);
+        Assert.Contains((await units.ListAsync(identity, TenantId.From(a), default))!,
+            x => x.Id == created.Value && x.ParentId == role && x.Code == "OPS");
+        await using (var audit = new NpgsqlCommand("""
+            SELECT count(*) FROM audit_events
+            WHERE "TenantId"=@tenant AND "ResourceId"=@resource
+              AND "ActorId"=@actor AND "Action"='organization.unit.created'
+            """, db))
+        {
+            audit.Parameters.AddWithValue("tenant", a);
+            audit.Parameters.AddWithValue("resource", created.Value.ToString());
+            audit.Parameters.AddWithValue("actor", user.ToString());
+            Assert.Equal(1L, (long)(await audit.ExecuteScalarAsync())!);
+        }
+        var duplicateUnit = await Assert.ThrowsAsync<PostgresException>(() =>
+            writer.CreateAsync(identity, TenantId.From(a), input, default));
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicateUnit.SqlState);
         await Execute("UPDATE role_assignments SET active=false WHERE tenant_id=@a AND user_id=@u AND role_id=@r");
         Assert.False(await lookup.AllowsAsync(identity, TenantId.From(a), "people.read", default));
         Assert.Empty(await directory.ListAsync(identity, default));
         Assert.Null(await units.ListAsync(identity, TenantId.From(a), default));
+        Assert.Null(await writer.CreateAsync(identity, TenantId.From(a), input with { Code = "REVOKED" }, default));
     }
 }
