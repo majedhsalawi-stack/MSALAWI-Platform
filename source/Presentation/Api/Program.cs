@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using MSALAWI.Application;
 using MSALAWI.Infrastructure.Persistence;
 using MSALAWI.Shared.Tenancy;
+using MSALAWI.Shared.Auditing;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -10,6 +11,7 @@ var connectionString = builder.Configuration.GetConnectionString("MSALAWI")
 
 builder.Services.AddDbContext<MsalawiDbContext>(options => options.UseNpgsql(connectionString));
 builder.Services.AddScoped<ITenantContext, UnresolvedTenantContext>();
+builder.Services.AddScoped<IActorContext, UnresolvedActorContext>();
 builder.Services.AddScoped<IPersonRepository, EfPersonRepository>();
 builder.Services.AddScoped<CreatePersonHandler>();
 builder.Services.AddProblemDetails();
