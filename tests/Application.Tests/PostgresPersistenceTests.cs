@@ -191,14 +191,14 @@ public sealed class PostgresPersistenceTests
         Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicateUnit.SqlState);
         // Force audit insertion to fail and verify that the unit is not persisted.
         await Execute("""
-            CREATE FUNCTION test_reject_unit_audit() RETURNS trigger LANGUAGE plpgsql AS $
+            CREATE FUNCTION test_reject_unit_audit() RETURNS trigger LANGUAGE plpgsql AS $audit_test$
             BEGIN
                 IF NEW."Action" = 'organization.unit.created' THEN
                     RAISE EXCEPTION 'Injected audit failure' USING ERRCODE = '23514';
                 END IF;
                 RETURN NEW;
             END;
-            $;
+            $audit_test$;
             CREATE TRIGGER test_reject_unit_audit BEFORE INSERT ON audit_events
                 FOR EACH ROW EXECUTE FUNCTION test_reject_unit_audit();
             """);
