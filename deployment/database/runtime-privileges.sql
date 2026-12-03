@@ -11,4 +11,6 @@ GRANT SELECT, INSERT ON public.audit_events TO msalawi_runtime;
 GRANT SELECT ON public.organizations, public.user_accounts,
     public.organization_memberships, public.tenant_roles,
     public.role_permissions, public.role_assignments TO msalawi_runtime;
+REVOKE ALL ON TABLE public.organization_units FROM PUBLIC, msalawi_runtime;
+GRANT SELECT ON public.organization_units TO msalawi_runtime;
 COMMIT;

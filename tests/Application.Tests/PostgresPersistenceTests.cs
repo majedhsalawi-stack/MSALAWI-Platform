@@ -126,6 +126,10 @@ public sealed class PostgresPersistenceTests
             await command.ExecuteNonQueryAsync();
         }
         await Execute("INSERT INTO organizations (id,name_ar,name_en) VALUES (@a,'أ','A'),(@b,'ب','B')");
+        await Execute("INSERT INTO organization_units (tenant_id,id,code,name_ar,name_en,unit_type) VALUES (@a,@r,'HQ','الإدارة','Head Office','department')");
+        var invalidParent = await Assert.ThrowsAsync<PostgresException>(() =>
+            Execute("INSERT INTO organization_units (tenant_id,id,parent_id,code,name_ar,name_en,unit_type) VALUES (@b,@u,@r,'BR','فرع','Branch','branch')"));
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, invalidParent.SqlState);
         await Execute("INSERT INTO user_accounts (id,issuer,subject) VALUES (@u,'test-issuer',CAST(@u AS text))");
         await Execute("INSERT INTO organization_memberships (tenant_id,user_id) VALUES (@a,@u),(@b,@u)");
         await Execute("INSERT INTO tenant_roles (tenant_id,id,name) VALUES (@a,@r,'Reader')");
