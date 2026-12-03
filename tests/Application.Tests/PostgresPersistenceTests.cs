@@ -6,6 +6,7 @@ using MSALAWI.Shared.Auditing;
 using MSALAWI.Shared.Tenancy;
 using Xunit;
 using Npgsql;
+using MSALAWI.Application.Access;
 
 namespace MSALAWI.Application.Tests;
 
@@ -98,5 +99,13 @@ public sealed class PostgresPersistenceTests
         var duplicate = await Assert.ThrowsAsync<PostgresException>(() =>
             Execute("INSERT INTO user_accounts (id,issuer,subject) VALUES (@r,'test-issuer',CAST(@u AS text))"));
         Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicate.SqlState);
+        await using var dataSource = NpgsqlDataSource.Create(connection);
+        var lookup = new PostgresPermissionLookup(dataSource);
+        var identity = new VerifiedIdentity("test-issuer", user.ToString());
+        Assert.True(await lookup.AllowsAsync(identity, TenantId.From(a), "people.read", default));
+        Assert.False(await lookup.AllowsAsync(identity, TenantId.From(b), "people.read", default));
+        Assert.False(await lookup.AllowsAsync(identity, TenantId.From(a), "people.create", default));
+        await Execute("UPDATE role_assignments SET active=false WHERE tenant_id=@a AND user_id=@u AND role_id=@r");
+        Assert.False(await lookup.AllowsAsync(identity, TenantId.From(a), "people.read", default));
     }
 }
