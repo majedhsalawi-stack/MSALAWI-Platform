@@ -1,0 +1,38 @@
+export interface Organization { id: string; nameAr: string; nameEn: string }
+export interface Unit { id: string; parentId: string | null; code: string; nameAr: string; nameEn: string; unitType: string; active: boolean }
+export interface JobTitle { id: string; code: string; nameAr: string; nameEn: string; active: boolean }
+export interface Position { id: string; unitId: string; jobTitleId: string; code: string; titleAr: string; titleEn: string; active: boolean }
+
+export class ApiError extends Error {
+  constructor(public readonly status: number) { super('API request failed: ' + status) }
+}
+
+// Same-origin only. The caller supplies a short-lived token from a future OIDC adapter.
+// Tokens are not persisted, logged, or placed in URLs.
+export function createInstitutionalClient(getToken: () => Promise<string>) {
+  async function read<T>(path: string, signal?: AbortSignal): Promise<T> {
+    const token = await getToken()
+    if (!token.trim()) throw new ApiError(401)
+    const response = await fetch(path, {
+      method: 'GET',
+      headers: { Accept: 'application/json', Authorization: 'Bearer ' + token },
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      signal
+    })
+    if (!response.ok) throw new ApiError(response.status)
+    return await response.json() as T
+  }
+  function directory(tenant: string, resource: 'units' | 'job-titles' | 'positions') {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenant))
+      throw new Error('Invalid organization identifier')
+    return '/api/organizations/' + tenant + '/' + resource
+  }
+  return {
+    organizations: (signal?: AbortSignal) => read<Organization[]>('/api/organizations', signal),
+    units: (tenant: string, signal?: AbortSignal) => read<Unit[]>(directory(tenant, 'units'), signal),
+    jobTitles: (tenant: string, signal?: AbortSignal) => read<JobTitle[]>(directory(tenant, 'job-titles'), signal),
+    positions: (tenant: string, signal?: AbortSignal) => read<Position[]>(directory(tenant, 'positions'), signal)
+  }
+}
