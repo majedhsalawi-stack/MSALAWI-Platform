@@ -47,3 +47,23 @@ jobs:
       # Temporary bootstrap until a verified lockfile is committed.
       - run: npm install --no-audit --no-fund
       - run: npm run build
+
+  demo-container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start demo
+        run: docker compose -f deployment/docker-compose.demo.yml up --build -d
+      - name: Verify demo HTTP response and API isolation
+        run: |
+          set -eu
+          curl --fail --retry 20 --retry-connrefused --retry-delay 2 http://127.0.0.1:8088/ -o /tmp/msalawi-index.html
+          grep -q 'id="root"' /tmp/msalawi-index.html
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8088/api/organizations)" = 404
+          curl -fsSI http://127.0.0.1:8088/ | grep -i 'x-content-type-options: nosniff'
+      - name: Container logs
+        if: failure()
+        run: docker compose -f deployment/docker-compose.demo.yml logs --no-color
+      - name: Stop demo
+        if: always()
+        run: docker compose -f deployment/docker-compose.demo.yml down --volumes
