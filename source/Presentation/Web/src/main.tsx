@@ -1,6 +1,9 @@
 import React, { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles.css'
+import { readIdentityConfiguration } from './identityConfiguration'
+import { createIdentityManager } from './identityManager'
+import { OidcSessionApp, createSessionBootstrap } from './OidcSessionApp'
 
 const copy = {
   ar: { brand: 'الإدارة المؤسسية', preview: 'بيئة عرض تجريبية — لا تتصل ببيانات حقيقية', nav: ['نظرة عامة','الهيكل التنظيمي','المسميات الوظيفية','المواقع الوظيفية','الحوكمة'], welcome: 'مرحبًا بك في MSALAWI', desc: 'مساحة عمل موحدة لإدارة مؤسستك', org: 'المؤسسة التجريبية', columns: ['الرمز','الاسم','الحالة'], active: 'نشط', pending: 'هذه الوحدة لم تُربط بالخادم بعد.', metrics: ['الوحدات التنظيمية','المسميات الوظيفية','المواقع الوظيفية'], names: ['الإدارة التنفيذية','إدارة المشاريع','الإدارة المالية'], titles: ['مدير تنفيذي','مدير مشاريع','محاسب'], positions: ['موقع المدير التنفيذي','موقع مدير المشاريع','موقع المحاسب'], overview: 'دليل المؤسسة', note: 'جميع البيانات المعروضة افتراضية.' },
@@ -35,4 +38,31 @@ function App() {
   )
 }
 
-createRoot(document.getElementById('root')!).render(<React.StrictMode><App /></React.StrictMode>)
+function entryPoint() {
+  const mode = import.meta.env.VITE_WORKSPACE_MODE
+  if (mode === 'demo' || (mode === undefined && import.meta.env.DEV)) {
+    if (window.location.pathname === '/auth/callback') return <ConfigurationError/>
+    return <App/>
+  }
+  if (mode !== 'live') return <ConfigurationError/>
+  try {
+    const config = readIdentityConfiguration(import.meta.env, window.location.origin)
+    const manager = createIdentityManager(config)
+    const bootstrap = createSessionBootstrap(manager)()
+    return <OidcSessionApp manager={manager} bootstrap={bootstrap}/>
+  } catch {
+    return <ConfigurationError/>
+  }
+}
+
+function ConfigurationError() {
+  return <main className="content" dir="rtl" lang="ar">
+    <section className="panel"><h1>MSALAWI</h1>
+      <p role="alert">بيئة التشغيل غير مهيأة. يرجى التواصل مع مسؤول المنصة.</p>
+      <p lang="en" dir="ltr">Workspace configuration is unavailable. Contact the platform administrator.</p>
+    </section>
+  </main>
+}
+
+const entry = entryPoint()
+createRoot(document.getElementById('root')!).render(<React.StrictMode>{entry}</React.StrictMode>)

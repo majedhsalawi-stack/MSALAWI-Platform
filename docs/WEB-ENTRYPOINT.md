@@ -1,0 +1,3 @@
+# Web entry point
+
+VITE_WORKSPACE_MODE=demo explicitly enables fictional preview; unset mode defaults to demo only in Vite development. Production without explicit mode fails closed. Live mode initializes the OIDC manager and a single bootstrap promise outside React, mounts the session portal, and never falls back to demo on configuration errors. Requires HTTPS, registered callback, provider-specific API scope, matching API authority/audience, and same-origin API routing. Configure the hosting server to serve the SPA at /auth/callback. No actual provider or deployment is configured. Build and browser integration verification remain required.
