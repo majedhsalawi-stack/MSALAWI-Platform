@@ -1,0 +1,5 @@
+# Restricted pilot gateway
+
+The pilot compose configuration packages the live SPA and API behind one HTTPS origin. Only the gateway is published, bound to loopback. The API is reachable within the compose network. Use a separately provisioned and migrated PostgreSQL database reachable from the API container, with the restricted runtime role; do not use the migration owner. Supply OIDC_AUTHORITY, OIDC_AUDIENCE, OIDC_CLIENT_ID, OIDC_SCOPE, RUNTIME_DB_CONNECTION and TLS_DIRECTORY via protected deployment configuration. TLS_DIRECTORY must contain fullchain.pem and privkey.pem. Never commit secrets or keys.
+
+The exact browser origin (including port) must match the provider callback and logout registration. The gateway forwards API requests and serves SPA callback routes. This is a candidate configuration, not a tested deployment. Verify reverse proxy/HTTPS behavior, signed-token integration, database reachability and runtime privileges, certificate trust, browser callbacks, isolation and backup before use. Do not expose publicly or load real beneficiary data. No provider, database or certificates have been provisioned.
