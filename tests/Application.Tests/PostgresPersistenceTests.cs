@@ -43,6 +43,7 @@ public sealed class PostgresPersistenceTests
             Assert.Contains("20261203000100_InitialInstitutional", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261203000200_IdentityStorage", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261203000600_JobTitlesAndPositions", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Contains("20261210000700_PlatformPermissions", await db.Database.GetAppliedMigrationsAsync());
             await VerifyIdentityConstraints(connection);
             await VerifyRuntimePrivileges(connection);
             Assert.Contains("20261203000300_AuditAppendOnly", await db.Database.GetAppliedMigrationsAsync());
@@ -179,6 +180,13 @@ public sealed class PostgresPersistenceTests
         Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicatePositionCode.SqlState);
         await Execute("INSERT INTO positions (tenant_id,id,unit_id,job_title_id,code) VALUES (@a,@r,@r,@u,'P02')");
         await Execute("INSERT INTO user_accounts (id,issuer,subject) VALUES (@u,'test-issuer',CAST(@u AS text))");
+        await Execute("INSERT INTO platform_permission_grants (user_id,permission) VALUES (@u,'platform.organizations.read')");
+        var invalidPlatformPermission = await Assert.ThrowsAsync<PostgresException>(() =>
+            Execute("INSERT INTO platform_permission_grants (user_id,permission) VALUES (@u,'*')"));
+        Assert.Equal(PostgresErrorCodes.CheckViolation, invalidPlatformPermission.SqlState);
+        var missingPlatformUser = await Assert.ThrowsAsync<PostgresException>(() =>
+            Execute("INSERT INTO platform_permission_grants (user_id,permission) VALUES (@r,'platform.organizations.read')"));
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, missingPlatformUser.SqlState);
         await Execute("INSERT INTO organization_memberships (tenant_id,user_id) VALUES (@a,@u),(@b,@u)");
         await Execute("INSERT INTO tenant_roles (tenant_id,id,name) VALUES (@a,@r,'Reader')");
         await Execute("INSERT INTO role_permissions (tenant_id,role_id,permission) VALUES (@a,@r,'people.read')");
