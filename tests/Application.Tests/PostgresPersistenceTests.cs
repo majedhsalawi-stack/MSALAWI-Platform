@@ -44,6 +44,7 @@ public sealed class PostgresPersistenceTests
             Assert.Contains("20261203000200_IdentityStorage", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261203000600_JobTitlesAndPositions", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261210000700_PlatformPermissions", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Contains("20261212000800_PlatformOrganizationManagement", await db.Database.GetAppliedMigrationsAsync());
             await VerifyIdentityConstraints(connection);
             await VerifyRuntimePrivileges(connection);
             Assert.Contains("20261203000300_AuditAppendOnly", await db.Database.GetAppliedMigrationsAsync());
@@ -186,6 +187,11 @@ public sealed class PostgresPersistenceTests
         await Execute("INSERT INTO positions (tenant_id,id,unit_id,job_title_id,code) VALUES (@a,@r,@r,@u,'P02')");
         await Execute("INSERT INTO user_accounts (id,issuer,subject) VALUES (@u,'test-issuer',CAST(@u AS text))");
         await Execute("INSERT INTO platform_permission_grants (user_id,permission) VALUES (@u,'platform.organizations.read')");
+        await Execute("INSERT INTO platform_permission_grants (user_id,permission) VALUES (@u,'platform.organizations.create'),(@u,'platform.organizations.update')");
+        await Execute("INSERT INTO platform_audit_events (id,actor_id,organization_id,action) VALUES (@r,@u,@a,'platform.organization.created')");
+        var immutablePlatformAudit = await Assert.ThrowsAsync<PostgresException>(() =>
+            Execute("DELETE FROM platform_audit_events WHERE id=@r"));
+        Assert.Equal("55000", immutablePlatformAudit.SqlState);
         var invalidPlatformPermission = await Assert.ThrowsAsync<PostgresException>(() =>
             Execute("INSERT INTO platform_permission_grants (user_id,permission) VALUES (@u,'*')"));
         Assert.Equal(PostgresErrorCodes.CheckViolation, invalidPlatformPermission.SqlState);
