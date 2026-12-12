@@ -30,6 +30,7 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     return '/api/organizations/' + tenant + '/' + resource
   }
   return {
+    platformOrganizations: (signal?: AbortSignal) => read<Organization[]>('/api/platform/organizations', signal),
     organizations: (signal?: AbortSignal) => read<Organization[]>('/api/organizations', signal),
     units: (tenant: string, signal?: AbortSignal) => read<Unit[]>(directory(tenant, 'units'), signal),
     jobTitles: (tenant: string, signal?: AbortSignal) => read<JobTitle[]>(directory(tenant, 'job-titles'), signal),
