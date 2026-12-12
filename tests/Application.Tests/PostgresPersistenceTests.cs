@@ -245,6 +245,30 @@ public sealed class PostgresPersistenceTests
             updateAudit.Parameters.AddWithValue("actor", user);
             Assert.Equal(1L, (long)(await updateAudit.ExecuteScalarAsync())!);
         }
+        // Force an audit insert failure and verify both writes are rolled back.
+        await Execute("""
+            CREATE FUNCTION test_reject_platform_audit() RETURNS trigger LANGUAGE plpgsql AS $
+            BEGIN RAISE EXCEPTION 'Injected platform audit failure' USING ERRCODE = '55000'; END;
+            $;
+            CREATE TRIGGER test_platform_audit_failure BEFORE INSERT ON platform_audit_events
+            FOR EACH ROW EXECUTE FUNCTION test_reject_platform_audit();
+            """);
+        try
+        {
+            var failedCreate = await Assert.ThrowsAsync<PostgresException>(() =>
+                platformWriter.CreateAsync(identity, "اختبار التراجع", "Rollback test organization", default));
+            Assert.Equal("55000", failedCreate.SqlState);
+            var failedUpdate = await Assert.ThrowsAsync<PostgresException>(() =>
+                platformWriter.UpdateAsync(identity, newOrganization.Value, "اختبار التراجع", "Rollback test organization", default));
+            Assert.Equal("55000", failedUpdate.SqlState);
+            await using var rollbackCheck = new NpgsqlCommand(
+                "SELECT count(*) FROM organizations WHERE name_en='Rollback test organization'", db);
+            Assert.Equal(0L, (long)(await rollbackCheck.ExecuteScalarAsync())!);
+        }
+        finally
+        {
+            await Execute("DROP TRIGGER test_platform_audit_failure ON platform_audit_events; DROP FUNCTION test_reject_platform_audit();");
+        }
         var platformDirectory = new PlatformOrganizationDirectory(dataSource);
         var platformOrganizations = (await platformDirectory.ListAsync(identity, default))!;
         Assert.Contains(platformOrganizations, x => x.Id == a);
