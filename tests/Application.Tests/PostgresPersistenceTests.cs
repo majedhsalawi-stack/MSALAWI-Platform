@@ -247,9 +247,9 @@ public sealed class PostgresPersistenceTests
         }
         // Force an audit insert failure and verify both writes are rolled back.
         await Execute("""
-            CREATE FUNCTION test_reject_platform_audit() RETURNS trigger LANGUAGE plpgsql AS $
+            CREATE FUNCTION test_reject_platform_audit() RETURNS trigger LANGUAGE plpgsql AS $audit$
             BEGIN RAISE EXCEPTION 'Injected platform audit failure' USING ERRCODE = '55000'; END;
-            $;
+            $audit$;
             CREATE TRIGGER test_platform_audit_failure BEFORE INSERT ON platform_audit_events
             FOR EACH ROW EXECUTE FUNCTION test_reject_platform_audit();
             """);
