@@ -230,11 +230,26 @@ public sealed class PostgresPersistenceTests
             platformAudit.Parameters.AddWithValue("actor", user);
             Assert.Equal(1L, (long)(await platformAudit.ExecuteScalarAsync())!);
         }
+        Assert.False(await platformWriter.UpdateAsync(new VerifiedIdentity("wrong-issuer", user.ToString()), newOrganization.Value, "تعديل", "Changed", default));
+        await Execute("UPDATE platform_permission_grants SET active=false WHERE user_id=@u AND permission='platform.organizations.update'");
+        Assert.False(await platformWriter.UpdateAsync(identity, newOrganization.Value, "تعديل", "Changed", default));
+        await Execute("UPDATE platform_permission_grants SET active=true WHERE user_id=@u AND permission='platform.organizations.update'");
+        Assert.False(await platformWriter.UpdateAsync(identity, Guid.NewGuid(), "تعديل", "Changed", default));
+        Assert.True(await platformWriter.UpdateAsync(identity, newOrganization.Value, "مؤسسة محدثة", "Updated organization", default));
+        await using (var updateAudit = new NpgsqlCommand("""
+            SELECT count(*) FROM platform_audit_events
+            WHERE organization_id=@org AND actor_id=@actor AND action='platform.organization.updated'
+            """, db))
+        {
+            updateAudit.Parameters.AddWithValue("org", newOrganization.Value);
+            updateAudit.Parameters.AddWithValue("actor", user);
+            Assert.Equal(1L, (long)(await updateAudit.ExecuteScalarAsync())!);
+        }
         var platformDirectory = new PlatformOrganizationDirectory(dataSource);
         var platformOrganizations = (await platformDirectory.ListAsync(identity, default))!;
         Assert.Contains(platformOrganizations, x => x.Id == a);
         Assert.Contains(platformOrganizations, x => x.Id == b);
-        Assert.Contains(platformOrganizations, x => x.Id == newOrganization.Value && x.NameEn == "Test organization");
+        Assert.Contains(platformOrganizations, x => x.Id == newOrganization.Value && x.NameEn == "Updated organization");
         Assert.Null(await platformDirectory.ListAsync(new VerifiedIdentity("wrong-issuer", user.ToString()), default));
         await Execute("UPDATE platform_permission_grants SET active=false WHERE user_id=@u");
         Assert.Null(await platformDirectory.ListAsync(identity, default));
