@@ -28,6 +28,7 @@ if (authenticationEnabled)
     builder.Services.AddScoped<VerifiedPermissionService>();
     builder.Services.AddScoped<OrganizationDirectory>();
     builder.Services.AddScoped<PlatformOrganizationDirectory>();
+    builder.Services.AddScoped<PlatformOrganizationWriter>();
     builder.Services.AddScoped<OrganizationUnitDirectory>();
     builder.Services.AddScoped<JobTitleDirectory>();
     builder.Services.AddScoped<PositionDirectory>();
@@ -59,6 +60,32 @@ if (authenticationEnabled)
         var organizations = await directory.ListAsync(verified, cancellationToken);
         return organizations is null ? Results.Forbid() : Results.Ok(organizations);
     }).RequireAuthorization();
+
+    // Explicit opt-in: keep writes disabled until runtime grants and signed-token tests are verified.
+    if (builder.Configuration.GetValue<bool>("Platform:OrganizationWritesEnabled"))
+    {
+        app.MapPost("/api/platform/organizations", async (
+            OrganizationNames names, IVerifiedIdentityContext identity, PlatformOrganizationWriter writer,
+            CancellationToken cancellationToken) =>
+        {
+            var verified = identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            if (!names.IsValid()) return Results.BadRequest();
+            var id = await writer.CreateAsync(verified, names.NameAr!, names.NameEn!, cancellationToken);
+            return id is null ? Results.Forbid() : Results.Json(new { id }, statusCode: 201);
+        }).RequireAuthorization();
+
+        app.MapPut("/api/platform/organizations/{id:guid}", async (
+            Guid id, OrganizationNames names, IVerifiedIdentityContext identity, PlatformOrganizationWriter writer,
+            CancellationToken cancellationToken) =>
+        {
+            var verified = identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            if (id == Guid.Empty || !names.IsValid()) return Results.BadRequest();
+            return await writer.UpdateAsync(verified, id, names.NameAr!, names.NameEn!, cancellationToken)
+                ? Results.NoContent() : Results.Forbid();
+        }).RequireAuthorization();
+    }
 
     app.MapGet("/api/organizations", async (
         IVerifiedIdentityContext identity, OrganizationDirectory directory,
@@ -131,3 +158,9 @@ app.MapPost("/api/people", () => Results.Problem(
     statusCode: StatusCodes.Status503ServiceUnavailable));
 
 app.Run();
+
+internal sealed record OrganizationNames(string? NameAr, string? NameEn)
+{
+    public bool IsValid() => !string.IsNullOrWhiteSpace(NameAr) && !string.IsNullOrWhiteSpace(NameEn)
+        && NameAr.Trim().Length <= 250 && NameEn.Trim().Length <= 250;
+}
