@@ -92,6 +92,7 @@ public sealed class PostgresPersistenceTests
                 public.organization_memberships, public.tenant_roles,
                 public.role_permissions, public.role_assignments TO msalawi_runtime;
             GRANT SELECT ON public.organization_units, public.job_titles, public.positions TO msalawi_runtime;
+            GRANT SELECT ON public.platform_permission_grants TO msalawi_runtime;
             SET LOCAL ROLE msalawi_runtime;
             """);
         await using var check = new NpgsqlCommand("""
@@ -111,6 +112,10 @@ public sealed class PostgresPersistenceTests
                 AND NOT has_table_privilege(current_user, 'public.positions', 'INSERT')
                 AND NOT has_table_privilege(current_user, 'public.positions', 'UPDATE')
                 AND NOT has_table_privilege(current_user, 'public.positions', 'DELETE')
+                AND has_table_privilege(current_user, 'public.platform_permission_grants', 'SELECT')
+                AND NOT has_table_privilege(current_user, 'public.platform_permission_grants', 'INSERT')
+                AND NOT has_table_privilege(current_user, 'public.platform_permission_grants', 'UPDATE')
+                AND NOT has_table_privilege(current_user, 'public.platform_permission_grants', 'DELETE')
             """, db, transaction);
         Assert.True(await check.ExecuteScalarAsync() is true);
         await Execute("SAVEPOINT denied_write");

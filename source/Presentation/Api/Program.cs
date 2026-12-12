@@ -27,6 +27,7 @@ if (authenticationEnabled)
     builder.Services.AddScoped<IPermissionLookup, PostgresPermissionLookup>();
     builder.Services.AddScoped<VerifiedPermissionService>();
     builder.Services.AddScoped<OrganizationDirectory>();
+    builder.Services.AddScoped<PlatformOrganizationDirectory>();
     builder.Services.AddScoped<OrganizationUnitDirectory>();
     builder.Services.AddScoped<JobTitleDirectory>();
     builder.Services.AddScoped<PositionDirectory>();
@@ -48,6 +49,16 @@ if (authenticationEnabled)
             ? Results.NoContent()
             : Results.Unauthorized())
         .RequireAuthorization();
+
+    app.MapGet("/api/platform/organizations", async (
+        IVerifiedIdentityContext identity, PlatformOrganizationDirectory directory,
+        CancellationToken cancellationToken) =>
+    {
+        var verified = identity.GetIdentity();
+        if (verified is null) return Results.Unauthorized();
+        var organizations = await directory.ListAsync(verified, cancellationToken);
+        return organizations is null ? Results.Forbid() : Results.Ok(organizations);
+    }).RequireAuthorization();
 
     app.MapGet("/api/organizations", async (
         IVerifiedIdentityContext identity, OrganizationDirectory directory,
