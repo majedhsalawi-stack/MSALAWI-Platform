@@ -99,6 +99,15 @@ jobs:
           done
           test "$status" = 401
           test "$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -sS -o /dev/null -w '%{http_code}' https://localhost:8443/api/platform/organizations)" = 401
+      - name: Verify platform writes remain disabled
+        run: |
+          set -eu
+          for method in POST PUT; do
+            target=https://localhost:8443/api/platform/organizations
+            if [ "$method" = PUT ]; then target="$target/11111111-1111-1111-1111-111111111111"; fi
+            status=$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -sS -o /dev/null -w '%{http_code}' -X "$method" -H 'Content-Type: application/json' -d '{"nameAr":"Test","nameEn":"Test"}' "$target")
+            case "$status" in 404|405) ;; *) echo "Unexpected write response: $status"; exit 1 ;; esac
+          done
       - name: Pilot logs
         if: failure()
         run: docker compose -f deployment/docker-compose.pilot.yml logs --no-color
