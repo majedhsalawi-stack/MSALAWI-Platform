@@ -203,6 +203,18 @@ public sealed class PostgresPersistenceTests
         await using var dataSource = NpgsqlDataSource.Create(connection);
         var lookup = new PostgresPermissionLookup(dataSource);
         var identity = new VerifiedIdentity("test-issuer", user.ToString());
+        var platformDirectory = new PlatformOrganizationDirectory(dataSource);
+        var platformOrganizations = (await platformDirectory.ListAsync(identity, default))!;
+        Assert.Contains(platformOrganizations, x => x.Id == a);
+        Assert.Contains(platformOrganizations, x => x.Id == b);
+        Assert.Null(await platformDirectory.ListAsync(new VerifiedIdentity("wrong-issuer", user.ToString()), default));
+        await Execute("UPDATE platform_permission_grants SET active=false WHERE user_id=@u");
+        Assert.Null(await platformDirectory.ListAsync(identity, default));
+        await Execute("UPDATE platform_permission_grants SET active=true WHERE user_id=@u");
+        await Execute("UPDATE user_accounts SET suspended=true WHERE id=@u");
+        Assert.Null(await platformDirectory.ListAsync(identity, default));
+        await Execute("UPDATE user_accounts SET suspended=false WHERE id=@u");
+        await Execute("UPDATE platform_permission_grants SET active=false WHERE user_id=@u");
         Assert.True(await lookup.AllowsAsync(identity, TenantId.From(a), "people.read", default));
         Assert.False(await lookup.AllowsAsync(identity, TenantId.From(b), "people.read", default));
         Assert.False(await lookup.AllowsAsync(identity, TenantId.From(a), "people.create", default));
