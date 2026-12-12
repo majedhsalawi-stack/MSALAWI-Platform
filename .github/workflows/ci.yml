@@ -9,6 +9,22 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: msalawi_test
+          POSTGRES_USER: msalawi
+          POSTGRES_PASSWORD: test_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U msalawi -d msalawi_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MSALAWI_TEST_POSTGRES: Host=localhost;Port=5432;Database=msalawi_test;Username=msalawi;Password=test_only
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -28,7 +44,64 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: source/Presentation/Web/package-lock.json
-      - run: npm ci
+      # Temporary bootstrap until a verified lockfile is committed.
+      - run: npm install --no-audit --no-fund
       - run: npm run build
+
+  demo-container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start demo
+        run: docker compose -f deployment/docker-compose.demo.yml up --build -d
+      - name: Verify demo HTTP response and API isolation
+        run: |
+          set -eu
+          curl --fail --retry 20 --retry-connrefused --retry-delay 2 http://127.0.0.1:8088/ -o /tmp/msalawi-index.html
+          grep -q 'id="root"' /tmp/msalawi-index.html
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8088/api/organizations)" = 404
+          curl -fsSI http://127.0.0.1:8088/ | grep -i 'x-content-type-options: nosniff'
+      - name: Container logs
+        if: failure()
+        run: docker compose -f deployment/docker-compose.demo.yml logs --no-color
+      - name: Stop demo
+        if: always()
+        run: docker compose -f deployment/docker-compose.demo.yml down --volumes
+
+  pilot-gateway:
+    runs-on: ubuntu-latest
+    env:
+      OIDC_AUTHORITY: https://identity.example.invalid
+      OIDC_AUDIENCE: msalawi-test
+      OIDC_CLIENT_ID: msalawi-test
+      OIDC_SCOPE: openid profile
+      RUNTIME_DB_CONNECTION: Host=unconfigured;Database=msalawi_test;Username=runtime;Password=test_only
+      TLS_DIRECTORY: /tmp/msalawi-ci-tls
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate disposable TLS certificate
+        run: |
+          mkdir -p "$TLS_DIRECTORY"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout "$TLS_DIRECTORY/privkey.pem" -out "$TLS_DIRECTORY/fullchain.pem"
+      - name: Build and start restricted pilot
+        run: docker compose -f deployment/docker-compose.pilot.yml up --build -d
+      - name: Verify TLS gateway and anonymous access rejection
+        run: |
+          set -eu
+          curl --cacert "$TLS_DIRECTORY/fullchain.pem" --fail --retry 20 --retry-all-errors --retry-delay 2 --connect-timeout 5 --max-time 10 https://localhost:8443/ -o /tmp/pilot-index.html
+          grep -q 'id="root"' /tmp/pilot-index.html
+          curl --cacert "$TLS_DIRECTORY/fullchain.pem" -fsS https://localhost:8443/auth/callback -o /tmp/pilot-callback.html
+          grep -q 'id="root"' /tmp/pilot-callback.html
+          for attempt in $(seq 1 20); do
+            status=$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -s -o /dev/null -w '%{http_code}' https://localhost:8443/api/organizations)
+            if [ "$status" = 401 ]; then break; fi
+            sleep 2
+          done
+          test "$status" = 401
+          test "$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -sS -o /dev/null -w '%{http_code}' https://localhost:8443/api/platform/organizations)" = 401
+      - name: Pilot logs
+        if: failure()
+        run: docker compose -f deployment/docker-compose.pilot.yml logs --no-color
+      - name: Stop pilot
+        if: always()
+        run: docker compose -f deployment/docker-compose.pilot.yml down --volumes
