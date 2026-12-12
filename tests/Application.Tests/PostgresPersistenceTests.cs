@@ -214,10 +214,27 @@ public sealed class PostgresPersistenceTests
         await using var dataSource = NpgsqlDataSource.Create(connection);
         var lookup = new PostgresPermissionLookup(dataSource);
         var identity = new VerifiedIdentity("test-issuer", user.ToString());
+        var platformWriter = new PlatformOrganizationWriter(dataSource);
+        Assert.Null(await platformWriter.CreateAsync(new VerifiedIdentity("wrong-issuer", user.ToString()), "اختبار", "Test", default));
+        await Execute("UPDATE platform_permission_grants SET active=false WHERE user_id=@u AND permission='platform.organizations.create'");
+        Assert.Null(await platformWriter.CreateAsync(identity, "اختبار", "Test", default));
+        await Execute("UPDATE platform_permission_grants SET active=true WHERE user_id=@u AND permission='platform.organizations.create'");
+        var newOrganization = await platformWriter.CreateAsync(identity, "مؤسسة اختبار", "Test organization", default);
+        Assert.NotNull(newOrganization);
+        await using (var platformAudit = new NpgsqlCommand("""
+            SELECT count(*) FROM platform_audit_events
+            WHERE organization_id=@org AND actor_id=@actor AND action='platform.organization.created'
+            """, db))
+        {
+            platformAudit.Parameters.AddWithValue("org", newOrganization.Value);
+            platformAudit.Parameters.AddWithValue("actor", user);
+            Assert.Equal(1L, (long)(await platformAudit.ExecuteScalarAsync())!);
+        }
         var platformDirectory = new PlatformOrganizationDirectory(dataSource);
         var platformOrganizations = (await platformDirectory.ListAsync(identity, default))!;
         Assert.Contains(platformOrganizations, x => x.Id == a);
         Assert.Contains(platformOrganizations, x => x.Id == b);
+        Assert.Contains(platformOrganizations, x => x.Id == newOrganization.Value && x.NameEn == "Test organization");
         Assert.Null(await platformDirectory.ListAsync(new VerifiedIdentity("wrong-issuer", user.ToString()), default));
         await Execute("UPDATE platform_permission_grants SET active=false WHERE user_id=@u");
         Assert.Null(await platformDirectory.ListAsync(identity, default));
