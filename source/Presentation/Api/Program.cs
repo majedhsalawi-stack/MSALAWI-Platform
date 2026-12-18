@@ -1,16 +1,157 @@
+using Microsoft.EntityFrameworkCore;
+using MSALAWI.Application.Access;
+using MSALAWI.Presentation.Api.Security;
+using Npgsql;
 using MSALAWI.Application;
-using MSALAWI.Infrastructure;
+using MSALAWI.Infrastructure.Persistence;
+using MSALAWI.Shared.Tenancy;
+using MSALAWI.Shared.Auditing;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddSingleton<IPersonRepository, InMemoryPersonRepository>();
+var connectionString = builder.Configuration.GetConnectionString("MSALAWI");
+if (string.IsNullOrWhiteSpace(connectionString))
+    throw new InvalidOperationException("Connection string 'MSALAWI' must be explicitly configured.");
+
+builder.Services.AddDbContext<MsalawiDbContext>(options => options.UseNpgsql(connectionString));
+builder.Services.AddScoped<ITenantContext, UnresolvedTenantContext>();
+builder.Services.AddScoped<IActorContext, UnresolvedActorContext>();
+builder.Services.AddScoped<IPersonRepository, EfPersonRepository>();
 builder.Services.AddScoped<CreatePersonHandler>();
 builder.Services.AddProblemDetails();
+
+var authenticationEnabled = builder.Configuration.GetValue<bool>("Authentication:Enabled");
+if (authenticationEnabled)
+{
+    builder.Services.AddInstitutionalAuthentication(builder.Configuration);
+    builder.Services.AddSingleton<NpgsqlDataSource>(_ => NpgsqlDataSource.Create(connectionString));
+    builder.Services.AddScoped<IPermissionLookup, PostgresPermissionLookup>();
+    builder.Services.AddScoped<VerifiedPermissionService>();
+    builder.Services.AddScoped<OrganizationDirectory>();
+    builder.Services.AddScoped<PlatformOrganizationDirectory>();
+    builder.Services.AddScoped<PlatformOrganizationWriter>();
+    builder.Services.AddScoped<OrganizationUnitDirectory>();
+    builder.Services.AddScoped<JobTitleDirectory>();
+    builder.Services.AddScoped<PositionDirectory>();
+}
 
 var app = builder.Build();
 
 app.UseExceptionHandler();
 app.UseHttpsRedirection();
+
+if (authenticationEnabled)
+{
+    app.UseAuthentication();
+    app.UseAuthorization();
+
+    // Diagnostic endpoint only: no tenant data or write access.
+    app.MapGet("/api/security/session", (IVerifiedIdentityContext identity) =>
+        identity.GetIdentity() is not null
+            ? Results.NoContent()
+            : Results.Unauthorized())
+        .RequireAuthorization();
+
+    app.MapGet("/api/platform/organizations", async (
+        IVerifiedIdentityContext identity, PlatformOrganizationDirectory directory,
+        CancellationToken cancellationToken) =>
+    {
+        var verified = identity.GetIdentity();
+        if (verified is null) return Results.Unauthorized();
+        var organizations = await directory.ListAsync(verified, cancellationToken);
+        return organizations is null ? Results.Forbid() : Results.Ok(organizations);
+    }).RequireAuthorization();
+
+    // Explicit opt-in: authorization is also enforced by the database write procedures.
+    if (builder.Configuration.GetValue<bool>("Platform:OrganizationWritesEnabled"))
+    {
+        app.MapGet("/api/platform/organizations/capabilities", async (
+            IVerifiedIdentityContext identity, PlatformOrganizationDirectory directory,
+            CancellationToken cancellationToken) =>
+        {
+            var verified = identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            var capabilities = await directory.GetCapabilitiesAsync(verified, cancellationToken);
+            return capabilities is null ? Results.Forbid() : Results.Ok(capabilities);
+        }).RequireAuthorization();
+
+        app.MapPost("/api/platform/organizations", async (
+            OrganizationNames names, IVerifiedIdentityContext identity, PlatformOrganizationWriter writer,
+            CancellationToken cancellationToken) =>
+        {
+            var verified = identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            if (!names.IsValid()) return Results.BadRequest();
+            var id = await writer.CreateAsync(verified, names.NameAr!, names.NameEn!, cancellationToken);
+            return id is null ? Results.Forbid() : Results.Json(new { id }, statusCode: 201);
+        }).RequireAuthorization();
+
+        app.MapPut("/api/platform/organizations/{id:guid}", async (
+            Guid id, OrganizationNames names, IVerifiedIdentityContext identity, PlatformOrganizationWriter writer,
+            CancellationToken cancellationToken) =>
+        {
+            var verified = identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            if (id == Guid.Empty || !names.IsValid()) return Results.BadRequest();
+            return await writer.UpdateAsync(verified, id, names.NameAr!, names.NameEn!, cancellationToken)
+                ? Results.NoContent() : Results.Forbid();
+        }).RequireAuthorization();
+    }
+
+    app.MapGet("/api/organizations", async (
+        IVerifiedIdentityContext identity, OrganizationDirectory directory,
+        CancellationToken cancellationToken) =>
+    {
+        var verified = identity.GetIdentity();
+        if (verified is null) return Results.Unauthorized();
+        return Results.Ok(await directory.ListAsync(verified, cancellationToken));
+    }).RequireAuthorization();
+
+    app.MapGet("/api/organizations/{tenantId:guid}/units", async (
+        Guid tenantId, IVerifiedIdentityContext identity, OrganizationUnitDirectory directory,
+        CancellationToken cancellationToken) =>
+    {
+        var verified = identity.GetIdentity();
+        if (verified is null) return Results.Unauthorized();
+        if (tenantId == Guid.Empty) return Results.BadRequest();
+        var units = await directory.ListAsync(verified, TenantId.From(tenantId), cancellationToken);
+        return units is null ? Results.Forbid() : Results.Ok(units);
+    }).RequireAuthorization();
+
+    app.MapGet("/api/organizations/{tenantId:guid}/job-titles", async (
+        Guid tenantId, IVerifiedIdentityContext identity, JobTitleDirectory directory,
+        CancellationToken cancellationToken) =>
+    {
+        var verified = identity.GetIdentity();
+        if (verified is null) return Results.Unauthorized();
+        if (tenantId == Guid.Empty) return Results.BadRequest();
+        var titles = await directory.ListAsync(verified, TenantId.From(tenantId), cancellationToken);
+        return titles is null ? Results.Forbid() : Results.Ok(titles);
+    }).RequireAuthorization();
+
+    app.MapGet("/api/organizations/{tenantId:guid}/positions", async (
+        Guid tenantId, IVerifiedIdentityContext identity, PositionDirectory directory,
+        CancellationToken cancellationToken) =>
+    {
+        var verified = identity.GetIdentity();
+        if (verified is null) return Results.Unauthorized();
+        if (tenantId == Guid.Empty) return Results.BadRequest();
+        var positions = await directory.ListAsync(verified, TenantId.From(tenantId), cancellationToken);
+        return positions is null ? Results.Forbid() : Results.Ok(positions);
+    }).RequireAuthorization();
+
+    // A requested organization is never trusted without a live permission check.
+    app.MapGet("/api/organizations/{tenantId:guid}/access", async (
+        Guid tenantId, IVerifiedIdentityContext identity,
+        VerifiedPermissionService permissions, CancellationToken cancellationToken) =>
+    {
+        if (identity.GetIdentity() is null) return Results.Unauthorized();
+        if (tenantId == Guid.Empty) return Results.BadRequest();
+        var allowed = await permissions.AllowsAsync(
+            TenantId.From(tenantId), "organization.read", cancellationToken);
+        return allowed ? Results.NoContent() : Results.Forbid();
+    }).RequireAuthorization();
+}
 
 app.MapGet("/health", () => Results.Ok(new
 {
@@ -19,12 +160,21 @@ app.MapGet("/health", () => Results.Ok(new
     utc = DateTimeOffset.UtcNow
 }));
 
-app.MapPost("/api/people", async (CreatePersonCommand command, CreatePersonHandler handler, CancellationToken cancellationToken) =>
-{
-    var result = await handler.HandleAsync(command, cancellationToken);
-    return result.IsSuccess
-        ? Results.Created($"/api/people/{result.Value!.Id}", result.Value)
-        : Results.BadRequest(new { error = result.Error });
-});
+// Security gate: People API remains unavailable until authentication,
+// authorized tenant resolution, and tenant-scoped persistence are implemented.
+// Do not re-enable this endpoint based on client-supplied tenant IDs.
+app.MapPost("/api/people", () => Results.Problem(
+    title: "People API is not enabled",
+    detail: "Authentication and tenant isolation must be implemented first.",
+    statusCode: StatusCodes.Status503ServiceUnavailable));
 
 app.Run();
+
+// Exposes the entry point to WebApplicationFactory without changing authentication.
+public partial class Program { }
+
+internal sealed record OrganizationNames(string? NameAr, string? NameEn)
+{
+    public bool IsValid() => !string.IsNullOrWhiteSpace(NameAr) && !string.IsNullOrWhiteSpace(NameEn)
+        && NameAr.Trim().Length <= 250 && NameEn.Trim().Length <= 250;
+}

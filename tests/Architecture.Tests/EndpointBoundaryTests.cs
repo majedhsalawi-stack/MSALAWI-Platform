@@ -1,0 +1,104 @@
+using System.Net;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using MSALAWI.Shared.Auditing;
+using MSALAWI.Shared.Tenancy;
+using Xunit;
+
+namespace MSALAWI.Architecture.Tests;
+
+public sealed class EndpointBoundaryTests
+{
+    private static readonly string[] ReadRoutes =
+    [
+        "GET /api/security/session",
+        "GET /api/platform/organizations",
+        "GET /api/organizations",
+        "GET /api/organizations/{tenantId:guid}/units",
+        "GET /api/organizations/{tenantId:guid}/job-titles",
+        "GET /api/organizations/{tenantId:guid}/positions",
+        "GET /api/organizations/{tenantId:guid}/access"
+    ];
+
+    private static readonly string[] WriteRoutes =
+    [
+        "GET /api/platform/organizations/capabilities",
+        "POST /api/platform/organizations",
+        "PUT /api/platform/organizations/{id:guid}"
+    ];
+
+    private static readonly string[] UnguardedRoutes = ["GET /health", "POST /api/people"];
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Registered_routes_and_authorization_match_fail_closed_configuration(bool auth, bool writes)
+    {
+        using var factory = new WebApplicationFactory<global::Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Testing");
+            // Startup needs connection configuration but no request in this test can access the DB.
+            builder.UseSetting("ConnectionStrings:MSALAWI", "Host=localhost;Database=unused;Username=unused;Password=unused");
+            builder.UseSetting("Authentication:Enabled", auth.ToString());
+            builder.UseSetting("Authentication:Authority", "https://issuer.example.invalid");
+            builder.UseSetting("Authentication:Audience", "architecture-test");
+            builder.UseSetting("Platform:OrganizationWritesEnabled", writes.ToString());
+        });
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"),
+            AllowAutoRedirect = false
+        });
+
+        // Confirm public health is harmless and the disabled People route cannot mutate data.
+        using (var health = await client.GetAsync("/health"))
+            Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+        using (var people = await client.PostAsync("/api/people", null))
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, people.StatusCode);
+
+        var routes = factory.Services.GetRequiredService<EndpointDataSource>().Endpoints
+            .OfType<RouteEndpoint>()
+            .SelectMany(endpoint =>
+                (endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? ["*"])
+                    .Select(method => (Key: method + " " + endpoint.RoutePattern.RawText, Endpoint: endpoint)))
+            .ToArray();
+        var expected = UnguardedRoutes.AsEnumerable();
+        if (auth) expected = expected.Concat(ReadRoutes);
+        if (auth && writes) expected = expected.Concat(WriteRoutes);
+
+        // An added route or method must receive intentional security review.
+        Assert.Equal(expected.OrderBy(key => key, StringComparer.Ordinal).ToArray(),
+            routes.Select(route => route.Key).OrderBy(key => key, StringComparer.Ordinal).ToArray());
+
+        foreach (var route in routes.Where(route => !UnguardedRoutes.Contains(route.Key)))
+        {
+            Assert.NotEmpty(route.Endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>());
+            Assert.Null(route.Endpoint.Metadata.GetMetadata<IAllowAnonymous>());
+        }
+
+        if (auth)
+        {
+            var placeholder = Guid.NewGuid().ToString();
+            foreach (var route in ReadRoutes.Concat(writes ? WriteRoutes : []))
+            {
+                var parts = route.Split(' ', 2);
+                var path = parts[1].Replace("{tenantId:guid}", placeholder).Replace("{id:guid}", placeholder);
+                using var request = new HttpRequestMessage(new HttpMethod(parts[0]), path);
+                using var response = await client.SendAsync(request);
+                Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+            }
+        }
+
+        // No header or route parameter may create a trusted tenant or actor for People.
+        using var scope = factory.Services.CreateScope();
+        var tenant = scope.ServiceProvider.GetRequiredService<ITenantContext>();
+        var actor = scope.ServiceProvider.GetRequiredService<IActorContext>();
+        Assert.Throws<UnauthorizedAccessException>(() => tenant.RequireTenant());
+        Assert.Throws<UnauthorizedAccessException>(() => actor.RequireActorId());
+    }
+}

@@ -9,6 +9,22 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: msalawi_test
+          POSTGRES_USER: msalawi
+          POSTGRES_PASSWORD: test_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U msalawi -d msalawi_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MSALAWI_TEST_POSTGRES: Host=localhost;Port=5432;Database=msalawi_test;Username=msalawi;Password=test_only
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -16,7 +32,19 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet restore MSALAWI.Platform.slnx
       - run: dotnet build MSALAWI.Platform.slnx --configuration Release --no-restore
-      - run: dotnet test MSALAWI.Platform.slnx --configuration Release --no-build
+      - run: dotnet test MSALAWI.Platform.slnx --configuration Release --no-build --logger "console;verbosity=normal"
+      - name: Require architecture test discovery and success
+        run: |
+          set -eu
+          dotnet test tests/Architecture.Tests/MSALAWI.Architecture.Tests.csproj --configuration Release --no-build --logger "trx;LogFileName=architecture.trx" --results-directory "$RUNNER_TEMP/msalawi-architecture"
+          python3 - "$RUNNER_TEMP/msalawi-architecture/architecture.trx" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          counters = ET.parse(sys.argv[1]).getroot().find(".//{*}Counters")
+          assert counters is not None, "Missing architecture test counters"
+          assert int(counters.attrib["executed"]) >= 7, "Architecture test discovery incomplete"
+          assert int(counters.attrib["failed"]) == 0, "Architecture tests failed"
+          PY
 
   frontend:
     runs-on: ubuntu-latest
@@ -28,7 +56,188 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: source/Presentation/Web/package-lock.json
-      - run: npm ci
+      # Temporary bootstrap until a verified lockfile is committed.
+      - run: npm install --no-audit --no-fund
       - run: npm run build
+
+  demo-container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify legacy local stack is bound to loopback only
+        run: |
+          set -eu
+          docker compose -f deployment/docker-compose.yml config --format json > /tmp/msalawi-local-config.json
+          python3 - <<'PY'
+          import json
+          with open("/tmp/msalawi-local-config.json") as f:
+              config = json.load(f)
+          for name in ("postgres", "api"):
+              ports = config["services"][name]["ports"]
+              assert ports and all(p.get("host_ip") == "127.0.0.1" for p in ports), name
+          PY
+      - name: Build and start demo
+        run: docker compose -f deployment/docker-compose.demo.yml up --build -d
+      - name: Verify demo HTTP response and API isolation
+        run: |
+          set -eu
+          curl --fail --retry 20 --retry-all-errors --retry-delay 2 --connect-timeout 5 --max-time 10 http://127.0.0.1:8088/ -o /tmp/msalawi-index.html
+          grep -q 'id="root"' /tmp/msalawi-index.html
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8088/api/organizations)" = 404
+          curl -fsSI http://127.0.0.1:8088/ | grep -i 'x-content-type-options: nosniff'
+      - name: Container logs
+        if: failure()
+        run: docker compose -f deployment/docker-compose.demo.yml logs --no-color
+      - name: Stop demo
+        if: always()
+        run: docker compose -f deployment/docker-compose.demo.yml down --volumes
+
+  pilot-gateway:
+    runs-on: ubuntu-latest
+    env:
+      OIDC_AUTHORITY: https://identity.example.invalid
+      OIDC_AUDIENCE: msalawi-test
+      OIDC_CLIENT_ID: msalawi-test
+      OIDC_SCOPE: openid profile
+      RUNTIME_DB_CONNECTION: Host=unconfigured;Database=msalawi_test;Username=runtime;Password=test_only
+      TLS_DIRECTORY: /tmp/msalawi-ci-tls
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate disposable TLS certificate
+        run: |
+          mkdir -p "$TLS_DIRECTORY"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout "$TLS_DIRECTORY/privkey.pem" -out "$TLS_DIRECTORY/fullchain.pem"
+      - name: Build and start restricted pilot
+        run: docker compose -f deployment/docker-compose.pilot.yml up --build -d
+      - name: Verify TLS gateway and anonymous access rejection
+        run: |
+          set -eu
+          curl --cacert "$TLS_DIRECTORY/fullchain.pem" --fail --retry 20 --retry-all-errors --retry-delay 2 --connect-timeout 5 --max-time 10 https://localhost:8443/ -o /tmp/pilot-index.html
+          grep -q 'id="root"' /tmp/pilot-index.html
+          curl --cacert "$TLS_DIRECTORY/fullchain.pem" -fsS https://localhost:8443/auth/callback -o /tmp/pilot-callback.html
+          grep -q 'id="root"' /tmp/pilot-callback.html
+          for attempt in $(seq 1 20); do
+            status=$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -s -o /dev/null -w '%{http_code}' https://localhost:8443/api/organizations)
+            if [ "$status" = 401 ]; then break; fi
+            sleep 2
+          done
+          test "$status" = 401
+          test "$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -sS -o /dev/null -w '%{http_code}' https://localhost:8443/api/platform/organizations)" = 401
+      - name: Verify platform writes remain disabled
+        run: |
+          set -eu
+          for method in POST PUT; do
+            target=https://localhost:8443/api/platform/organizations
+            if [ "$method" = PUT ]; then target="$target/11111111-1111-1111-1111-111111111111"; fi
+            status=$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -sS -o /dev/null -w '%{http_code}' -X "$method" -H 'Content-Type: application/json' -d '{"nameAr":"Test","nameEn":"Test"}' "$target")
+            case "$status" in 404|405) ;; *) echo "Unexpected write response: $status"; exit 1 ;; esac
+          done
+      - name: Pilot logs
+        if: failure()
+        run: docker compose -f deployment/docker-compose.pilot.yml logs --no-color
+      - name: Stop pilot
+        if: always()
+        run: docker compose -f deployment/docker-compose.pilot.yml down --volumes
+
+  identity-browser:
+    # Pin the runner OS supported by the pinned browser automation version.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Generate disposable lab configuration and trust CA
+        run: |
+          set -eu
+          tls="$RUNNER_TEMP/msalawi-identity-tls"
+          mkdir -p "$tls"
+          admin=$(openssl rand -hex 24)
+          runtime=$(openssl rand -hex 24)
+          echo "::add-mask::$admin"
+          echo "::add-mask::$runtime"
+          echo "MSALAWI_E2E_DB_PASSWORD=$admin" >> "$GITHUB_ENV"
+          echo "MSALAWI_E2E_RUNTIME_PASSWORD=$runtime" >> "$GITHUB_ENV"
+          echo "MSALAWI_E2E_TLS_DIRECTORY=$tls" >> "$GITHUB_ENV"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=MSALAWI-Identity-Lab-CA -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$tls/ca.key" -out "$tls/ca.crt"
+          openssl req -newkey rsa:2048 -nodes -subj /CN=portal.msalawi.test -keyout "$tls/privkey.pem" -out "$tls/leaf.csr"
+          printf 'subjectAltName=DNS:portal.msalawi.test,DNS:identity.msalawi.test\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' > "$tls/leaf.ext"
+          openssl x509 -req -in "$tls/leaf.csr" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" -CAcreateserial -days 1 -extfile "$tls/leaf.ext" -out "$tls/fullchain.pem"
+          rm -f "$tls/ca.key" "$tls/leaf.csr"
+          echo '127.0.0.1 portal.msalawi.test identity.msalawi.test' | sudo tee -a /etc/hosts
+          sudo cp "$tls/ca.crt" /usr/local/share/ca-certificates/msalawi-identity-lab.crt
+          sudo update-ca-certificates
+      - name: Start disposable PostgreSQL
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --wait postgres
+      - name: Migrate and seed synthetic institutions and restricted login
+        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql
+      - name: Build and start local OIDC lab
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --build
+      - name: Verify trusted TLS and real discovery metadata
+        run: |
+          set -eu
+          curl --cacert "$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" --fail --retry 45 --retry-all-errors --retry-delay 2 --connect-timeout 5 --max-time 10 https://identity.msalawi.test:8443/realms/msalawi-e2e/.well-known/openid-configuration -o /tmp/oidc-discovery.json
+          python3 - <<'PY'
+          import json
+          with open('/tmp/oidc-discovery.json') as f:
+              metadata = json.load(f)
+          assert metadata['issuer'] == 'https://identity.msalawi.test:8443/realms/msalawi-e2e'
+          assert 'S256' in metadata['code_challenge_methods_supported']
+          PY
+          curl --cacert "$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" -fsS https://portal.msalawi.test:8443/ -o /tmp/oidc-portal.html
+          grep -q 'id="root"' /tmp/oidc-portal.html
+          test "$(curl --cacert "$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" -sS -o /dev/null -w '%{http_code}' https://identity.msalawi.test:8443/admin/)" = 404
+      - name: Install browser automation and trust lab CA
+        working-directory: tests/Identity.E2E
+        run: |
+          npm install --no-audit --no-fund --no-package-lock
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y libnss3-tools
+          mkdir -p "$HOME/.pki/nssdb"
+          if [ ! -f "$HOME/.pki/nssdb/cert9.db" ]; then certutil -N -d "sql:$HOME/.pki/nssdb" --empty-password; fi
+          certutil -A -d "sql:$HOME/.pki/nssdb" -n MSALAWI-Identity-Lab-CA -t "C,," -i "$MSALAWI_E2E_TLS_DIRECTORY/ca.crt"
+      - name: Exercise actual browser login, tenant isolation and logout
+        working-directory: tests/Identity.E2E
+        run: NODE_EXTRA_CA_CERTS="$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" npm test
+      - name: Verify browser mutations and immutable before-after audit
+        run: |
+          set -eu
+          docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres psql -U msalawi_migrator -d msalawi_identity_e2e -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify$
+          DECLARE org_id uuid;
+          BEGIN
+            SELECT id INTO STRICT org_id FROM public.organizations WHERE name_en='Pilot Browser Updated';
+            IF (SELECT count(*) FROM public.platform_audit_events WHERE organization_id=org_id
+                AND actor_id='33333333-3333-4333-8333-333333333333'
+                AND action='platform.organization.created' AND old_name_en IS NULL
+                AND new_name_en='Pilot Browser Created') <> 1 THEN
+              RAISE EXCEPTION 'Create audit missing';
+            END IF;
+            IF (SELECT count(*) FROM public.platform_audit_events WHERE organization_id=org_id
+                AND actor_id='33333333-3333-4333-8333-333333333333'
+                AND action='platform.organization.updated' AND old_name_en='Pilot Browser Created'
+                AND new_name_en='Pilot Browser Updated') <> 1 THEN
+              RAISE EXCEPTION 'Update audit missing';
+            END IF;
+            IF EXISTS (SELECT 1 FROM public.organizations WHERE name_en='Denied member write') THEN
+              RAISE EXCEPTION 'Denied member write persisted';
+            END IF;
+            IF has_table_privilege('msalawi_runtime','public.organizations','INSERT')
+               OR has_table_privilege('msalawi_runtime','public.organizations','UPDATE')
+               OR has_table_privilege('msalawi_runtime','public.platform_audit_events','INSERT')
+               OR has_table_privilege('msalawi_runtime','public.platform_permission_grants','UPDATE') THEN
+              RAISE EXCEPTION 'Runtime has an unexpected direct write grant';
+            END IF;
+          END;
+          $verify$;
+          SQL
+      - name: Lab logs
+        if: failure()
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml logs --no-color --tail 120
+      - name: Destroy disposable lab
+        if: always()
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml down --volumes

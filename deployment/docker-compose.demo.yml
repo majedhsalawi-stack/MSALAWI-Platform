@@ -1,0 +1,9 @@
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: source/Presentation/Web/Dockerfile
+      args:
+        VITE_WORKSPACE_MODE: demo
+    ports:
+      - "127.0.0.1:8088:8080"

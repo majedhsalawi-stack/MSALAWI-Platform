@@ -1,0 +1,3 @@
+# Job title and position read API
+
+When Authentication:Enabled is true, GET /api/organizations/{tenantId}/job-titles and GET /api/organizations/{tenantId}/positions are registered. Each requires a verified identity and the corresponding live tenant permission (organization.job_titles.read or organization.positions.read). Empty tenant IDs return 400; unauthorized identities return 401 or 403; authorized empty collections return 200. Database runtime grants are SELECT only. No writes are exposed. Signed-token HTTP integration tests and actual runtime-login deployment verification remain release gates.

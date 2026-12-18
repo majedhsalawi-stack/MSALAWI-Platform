@@ -1,0 +1,83 @@
+{
+  "realm": "msalawi-e2e",
+  "enabled": true,
+  "displayName": "MSALAWI Identity Lab",
+  "sslRequired": "all",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "loginWithEmailAllowed": false,
+  "duplicateEmailsAllowed": false,
+  "accessTokenLifespan": 300,
+  "clients": [
+    {
+      "clientId": "msalawi-e2e-web",
+      "name": "MSALAWI synthetic browser client",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "https://portal.msalawi.test:8443/auth/callback"
+      ],
+      "webOrigins": [
+        "https://portal.msalawi.test:8443"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "https://portal.msalawi.test:8443/"
+      },
+      "protocolMappers": [
+        {
+          "name": "MSALAWI API audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "msalawi-e2e-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "username": "pilot-owner",
+      "firstName": "Synthetic",
+      "lastName": "Owner",
+      "email": "owner@example.invalid",
+      "emailVerified": true,
+      "enabled": true,
+      "requiredActions": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Synthetic-Owner-Only-1739!",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "username": "pilot-member",
+      "firstName": "Synthetic",
+      "lastName": "Member",
+      "email": "member@example.invalid",
+      "emailVerified": true,
+      "enabled": true,
+      "requiredActions": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Synthetic-Member-Only-1739!",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}
