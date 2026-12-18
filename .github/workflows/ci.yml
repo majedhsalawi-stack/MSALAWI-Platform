@@ -140,7 +140,8 @@ jobs:
         run: docker compose -f deployment/docker-compose.pilot.yml down --volumes
 
   identity-browser:
-    runs-on: ubuntu-latest
+    # Pin the runner OS supported by the pinned browser automation version.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
