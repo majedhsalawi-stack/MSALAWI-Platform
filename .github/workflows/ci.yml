@@ -33,6 +33,18 @@ jobs:
       - run: dotnet restore MSALAWI.Platform.slnx
       - run: dotnet build MSALAWI.Platform.slnx --configuration Release --no-restore
       - run: dotnet test MSALAWI.Platform.slnx --configuration Release --no-build --logger "console;verbosity=normal"
+      - name: Require architecture test discovery and success
+        run: |
+          set -eu
+          dotnet test tests/Architecture.Tests/MSALAWI.Architecture.Tests.csproj --configuration Release --no-build --logger "trx;LogFileName=architecture.trx" --results-directory "$RUNNER_TEMP/msalawi-architecture"
+          python3 - "$RUNNER_TEMP/msalawi-architecture/architecture.trx" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          counters = ET.parse(sys.argv[1]).getroot().find(".//{*}Counters")
+          assert counters is not None, "Missing architecture test counters"
+          assert int(counters.attrib["executed"]) >= 7, "Architecture test discovery incomplete"
+          assert int(counters.attrib["failed"]) == 0, "Architecture tests failed"
+          PY
 
   frontend:
     runs-on: ubuntu-latest
@@ -52,6 +64,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify legacy local stack is bound to loopback only
+        run: |
+          set -eu
+          docker compose -f deployment/docker-compose.yml config --format json > /tmp/msalawi-local-config.json
+          python3 - <<'PY'
+          import json
+          with open("/tmp/msalawi-local-config.json") as f:
+              config = json.load(f)
+          for name in ("postgres", "api"):
+              ports = config["services"][name]["ports"]
+              assert ports and all(p.get("host_ip") == "127.0.0.1" for p in ports), name
+          PY
       - name: Build and start demo
         run: docker compose -f deployment/docker-compose.demo.yml up --build -d
       - name: Verify demo HTTP response and API isolation

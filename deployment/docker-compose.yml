@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: msalawi
       POSTGRES_PASSWORD: msalawi_local_only
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - msalawi_postgres:/var/lib/postgresql/data
     healthcheck:
@@ -21,9 +21,11 @@ services:
       dockerfile: source/Presentation/Api/Dockerfile
     environment:
       ASPNETCORE_ENVIRONMENT: Development
+      Authentication__Enabled: "false"
+      Platform__OrganizationWritesEnabled: "false"
       ConnectionStrings__MSALAWI: Host=postgres;Port=5432;Database=msalawi;Username=msalawi;Password=msalawi_local_only
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       postgres:
         condition: service_healthy

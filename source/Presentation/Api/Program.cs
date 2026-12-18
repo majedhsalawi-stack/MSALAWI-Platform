@@ -9,8 +9,9 @@ using MSALAWI.Shared.Auditing;
 
 var builder = WebApplication.CreateBuilder(args);
 
-var connectionString = builder.Configuration.GetConnectionString("MSALAWI")
-    ?? throw new InvalidOperationException("Connection string 'MSALAWI' is required.");
+var connectionString = builder.Configuration.GetConnectionString("MSALAWI");
+if (string.IsNullOrWhiteSpace(connectionString))
+    throw new InvalidOperationException("Connection string 'MSALAWI' must be explicitly configured.");
 
 builder.Services.AddDbContext<MsalawiDbContext>(options => options.UseNpgsql(connectionString));
 builder.Services.AddScoped<ITenantContext, UnresolvedTenantContext>();
