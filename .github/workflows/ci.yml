@@ -32,7 +32,7 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet restore MSALAWI.Platform.slnx
       - run: dotnet build MSALAWI.Platform.slnx --configuration Release --no-restore
-      - run: dotnet test MSALAWI.Platform.slnx --configuration Release --no-build
+      - run: dotnet test MSALAWI.Platform.slnx --configuration Release --no-build --logger "console;verbosity=normal"
 
   frontend:
     runs-on: ubuntu-latest
@@ -57,7 +57,7 @@ jobs:
       - name: Verify demo HTTP response and API isolation
         run: |
           set -eu
-          curl --fail --retry 20 --retry-connrefused --retry-delay 2 http://127.0.0.1:8088/ -o /tmp/msalawi-index.html
+          curl --fail --retry 20 --retry-all-errors --retry-delay 2 --connect-timeout 5 --max-time 10 http://127.0.0.1:8088/ -o /tmp/msalawi-index.html
           grep -q 'id="root"' /tmp/msalawi-index.html
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8088/api/organizations)" = 404
           curl -fsSI http://127.0.0.1:8088/ | grep -i 'x-content-type-options: nosniff'
