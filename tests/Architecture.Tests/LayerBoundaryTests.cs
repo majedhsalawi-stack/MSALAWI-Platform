@@ -65,10 +65,10 @@ public sealed class LayerBoundaryTests
             var document = XDocument.Load(Path.Combine(root, layer.Project));
             Assert.Empty(document.Descendants("PackageReference"));
             Assert.Empty(document.Descendants("FrameworkReference"));
-            Assert.Empty(layer.Assembly.GetReferencedAssemblies().Where(reference =>
+            Assert.DoesNotContain(layer.Assembly.GetReferencedAssemblies(), reference =>
                 (reference.Name ?? "").StartsWith("Microsoft.AspNetCore", StringComparison.Ordinal) ||
                 (reference.Name ?? "").StartsWith("Microsoft.EntityFrameworkCore", StringComparison.Ordinal) ||
-                (reference.Name ?? "").StartsWith("Npgsql", StringComparison.Ordinal)));
+                (reference.Name ?? "").StartsWith("Npgsql", StringComparison.Ordinal));
         }
     }
 
