@@ -138,3 +138,73 @@ jobs:
       - name: Stop pilot
         if: always()
         run: docker compose -f deployment/docker-compose.pilot.yml down --volumes
+
+  identity-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Generate disposable lab configuration and trust CA
+        run: |
+          set -eu
+          tls="$RUNNER_TEMP/msalawi-identity-tls"
+          mkdir -p "$tls"
+          admin=$(openssl rand -hex 24)
+          runtime=$(openssl rand -hex 24)
+          echo "::add-mask::$admin"
+          echo "::add-mask::$runtime"
+          echo "MSALAWI_E2E_DB_PASSWORD=$admin" >> "$GITHUB_ENV"
+          echo "MSALAWI_E2E_RUNTIME_PASSWORD=$runtime" >> "$GITHUB_ENV"
+          echo "MSALAWI_E2E_TLS_DIRECTORY=$tls" >> "$GITHUB_ENV"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=MSALAWI-Identity-Lab-CA -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$tls/ca.key" -out "$tls/ca.crt"
+          openssl req -newkey rsa:2048 -nodes -subj /CN=portal.msalawi.test -keyout "$tls/privkey.pem" -out "$tls/leaf.csr"
+          printf 'subjectAltName=DNS:portal.msalawi.test,DNS:identity.msalawi.test\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' > "$tls/leaf.ext"
+          openssl x509 -req -in "$tls/leaf.csr" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" -CAcreateserial -days 1 -extfile "$tls/leaf.ext" -out "$tls/fullchain.pem"
+          rm -f "$tls/ca.key" "$tls/leaf.csr"
+          echo '127.0.0.1 portal.msalawi.test identity.msalawi.test' | sudo tee -a /etc/hosts
+          sudo cp "$tls/ca.crt" /usr/local/share/ca-certificates/msalawi-identity-lab.crt
+          sudo update-ca-certificates
+      - name: Start disposable PostgreSQL
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --wait postgres
+      - name: Migrate and seed synthetic institutions and restricted login
+        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql
+      - name: Build and start local OIDC lab
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --build
+      - name: Verify trusted TLS and real discovery metadata
+        run: |
+          set -eu
+          curl --cacert "$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" --fail --retry 45 --retry-all-errors --retry-delay 2 --connect-timeout 5 --max-time 10 https://identity.msalawi.test:8443/realms/msalawi-e2e/.well-known/openid-configuration -o /tmp/oidc-discovery.json
+          python3 - <<'PY'
+          import json
+          with open('/tmp/oidc-discovery.json') as f:
+              metadata = json.load(f)
+          assert metadata['issuer'] == 'https://identity.msalawi.test:8443/realms/msalawi-e2e'
+          assert 'S256' in metadata['code_challenge_methods_supported']
+          PY
+          curl --cacert "$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" -fsS https://portal.msalawi.test:8443/ -o /tmp/oidc-portal.html
+          grep -q 'id="root"' /tmp/oidc-portal.html
+          test "$(curl --cacert "$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" -sS -o /dev/null -w '%{http_code}' https://identity.msalawi.test:8443/admin/)" = 404
+      - name: Install browser automation and trust lab CA
+        working-directory: tests/Identity.E2E
+        run: |
+          npm install --no-audit --no-fund --no-package-lock
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y libnss3-tools
+          mkdir -p "$HOME/.pki/nssdb"
+          if [ ! -f "$HOME/.pki/nssdb/cert9.db" ]; then certutil -N -d "sql:$HOME/.pki/nssdb" --empty-password; fi
+          certutil -A -d "sql:$HOME/.pki/nssdb" -n MSALAWI-Identity-Lab-CA -t "C,," -i "$MSALAWI_E2E_TLS_DIRECTORY/ca.crt"
+      - name: Exercise actual browser login, tenant isolation and logout
+        working-directory: tests/Identity.E2E
+        run: NODE_EXTRA_CA_CERTS="$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" npm test
+      - name: Lab logs
+        if: failure()
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml logs --no-color --tail 120
+      - name: Destroy disposable lab
+        if: always()
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml down --volumes
