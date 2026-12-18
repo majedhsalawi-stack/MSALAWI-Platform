@@ -45,6 +45,7 @@ public sealed partial class PostgresPersistenceTests
             Assert.Contains("20261203000600_JobTitlesAndPositions", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261210000700_PlatformPermissions", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261212000800_PlatformOrganizationManagement", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Contains("20261218000900_PlatformWriteBoundary", await db.Database.GetAppliedMigrationsAsync());
             await VerifyIdentityConstraints(connection);
             await VerifyRuntimePrivileges(connection);
             Assert.Contains("20261203000300_AuditAppendOnly", await db.Database.GetAppliedMigrationsAsync());

@@ -211,6 +211,218 @@ public sealed partial class PostgresPersistenceTests
                 var denied = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
                 Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
             }
+
+            // Default runtime grant cannot call the audited mutation procedures either.
+            await using (var deniedFunction = new NpgsqlCommand(
+                "SELECT public.create_platform_organization('x','y',gen_random_uuid(),'a','b',gen_random_uuid())", runtime))
+            {
+                var denied = await Assert.ThrowsAsync<PostgresException>(() => deniedFunction.ExecuteScalarAsync());
+                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
+            }
+
+            // Explicit pilot-only opt-in grants execution, never direct table mutation.
+            var writeScript = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "runtime-platform-writes.sql"));
+            await Execute(writeScript.Replace("msalawi_runtime", runtimeRole, StringComparison.Ordinal));
+            await Execute("UPDATE user_accounts SET suspended=false WHERE id=@u");
+            using var writable = factory.WithWebHostBuilder(builder =>
+                builder.UseSetting("Platform:OrganizationWritesEnabled", "true"));
+            using var writeClient = writable.CreateClient(new WebApplicationFactoryClientOptions
+            {
+                BaseAddress = new Uri("https://localhost"),
+                AllowAutoRedirect = false
+            });
+            async Task<HttpResponseMessage> Send(HttpMethod method, string path, string? token, string ar = "اختبار", string en = "HTTP Created")
+            {
+                using var request = new HttpRequestMessage(method, path);
+                if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                if (method != HttpMethod.Get) request.Content = JsonContent.Create(new { nameAr = ar, nameEn = en });
+                return await writeClient.SendAsync(request);
+            }
+            async Task AssertStatus(HttpStatusCode expected, HttpMethod method, string path, string? token,
+                string ar = "اختبار", string en = "HTTP Created")
+            {
+                using var response = await Send(method, path, token, ar, en);
+                Assert.Equal(expected, response.StatusCode);
+            }
+
+            await AssertStatus(HttpStatusCode.Unauthorized, HttpMethod.Post, platform, null);
+            await AssertStatus(HttpStatusCode.Forbidden, HttpMethod.Post, platform, Token(Guid.NewGuid().ToString()));
+            await AssertStatus(HttpStatusCode.BadRequest, HttpMethod.Post, platform, valid, " ", "Invalid");
+            await AssertStatus(HttpStatusCode.BadRequest, HttpMethod.Post, platform, valid, "Valid", new string('x',251));
+            using (var capabilities = await Send(HttpMethod.Get, platform + "/capabilities", valid))
+            {
+                Assert.Equal(HttpStatusCode.OK, capabilities.StatusCode);
+                using var json = JsonDocument.Parse(await capabilities.Content.ReadAsStringAsync());
+                Assert.True(json.RootElement.GetProperty("canCreate").GetBoolean());
+                Assert.True(json.RootElement.GetProperty("canUpdate").GetBoolean());
+            }
+            Guid organizationId;
+            using (var created = await Send(HttpMethod.Post, platform, valid, "  مؤسسة اختبار  ", "  HTTP Created  "))
+            {
+                Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+                using var json = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+                organizationId = json.RootElement.GetProperty("id").GetGuid();
+            }
+            var organizationPath = platform + "/" + organizationId;
+            await AssertStatus(HttpStatusCode.Forbidden, HttpMethod.Put, platform + "/" + Guid.NewGuid(), valid);
+            await AssertStatus(HttpStatusCode.NoContent, HttpMethod.Put, organizationPath, valid, "مؤسسة محدثة", "HTTP Updated");
+            await Execute("UPDATE platform_permission_grants SET active=false WHERE user_id=@u AND permission='platform.organizations.update'");
+            await AssertStatus(HttpStatusCode.Forbidden, HttpMethod.Put, organizationPath, valid, "لا", "Denied");
+            await Execute("UPDATE platform_permission_grants SET active=true WHERE user_id=@u AND permission='platform.organizations.update'");
+            await Execute("UPDATE user_accounts SET suspended=true WHERE id=@u");
+            await AssertStatus(HttpStatusCode.Forbidden, HttpMethod.Post, platform, valid);
+            await AssertStatus(HttpStatusCode.Forbidden, HttpMethod.Put, organizationPath, valid);
+            await Execute("UPDATE user_accounts SET suspended=false WHERE id=@u");
+
+            // Direct writes/forged audit rows remain denied even after execute is enabled.
+            foreach (var statement in new[]
+            {
+                "INSERT INTO public.organizations (id,name_ar,name_en) VALUES (gen_random_uuid(),'x','x')",
+                "UPDATE public.organizations SET name_en='denied' WHERE false",
+                "DELETE FROM public.organizations WHERE false",
+                "INSERT INTO public.platform_audit_events (id,actor_id,organization_id,action) SELECT gen_random_uuid(),id,id,'platform.organization.created' FROM public.user_accounts WHERE false",
+                "UPDATE public.platform_permission_grants SET active=true WHERE false"
+            })
+            {
+                await using var command = new NpgsqlCommand(statement, runtime);
+                var denied = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, denied.SqlState);
+            }
+
+            await using (var audit = new NpgsqlCommand("""
+                SELECT action, old_name_en, new_name_en FROM public.platform_audit_events
+                WHERE organization_id=@org AND actor_id=@actor ORDER BY occurred_at
+                """, admin))
+            {
+                audit.Parameters.AddWithValue("org", organizationId);
+                audit.Parameters.AddWithValue("actor", user);
+                await using var reader = await audit.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal("platform.organization.created", reader.GetString(0));
+                Assert.True(reader.IsDBNull(1));
+                Assert.Equal("HTTP Created", reader.GetString(2));
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal("platform.organization.updated", reader.GetString(0));
+                Assert.Equal("HTTP Created", reader.GetString(1));
+                Assert.Equal("HTTP Updated", reader.GetString(2));
+                Assert.False(await reader.ReadAsync());
+            }
+
+            await using var source = NpgsqlDataSource.Create(runtimeConnection);
+            var writer = new PlatformOrganizationWriter(source);
+            var actor = new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer, user.ToString());
+
+            async Task<bool> WaitForBlocked(int count)
+            {
+                for (var attempt = 0; attempt < 80; attempt++)
+                {
+                    await using var check = new NpgsqlCommand("""
+                        SELECT count(*) FROM pg_stat_activity
+                        WHERE usename=@role AND cardinality(pg_blocking_pids(pid)) > 0
+                        """, admin);
+                    check.Parameters.AddWithValue("role", runtimeRole);
+                    if ((long)(await check.ExecuteScalarAsync())! >= count) return true;
+                    await Task.Delay(100);
+                }
+                return false;
+            }
+
+            // A revocation already holding the permission row must win over a waiting mutation.
+            await using (var blocker = new NpgsqlConnection(adminConnection))
+            {
+                await blocker.OpenAsync();
+                await using var transaction = await blocker.BeginTransactionAsync();
+                await using (var revoke = new NpgsqlCommand("""
+                    UPDATE public.platform_permission_grants SET active=false
+                    WHERE user_id=@u AND permission='platform.organizations.create'
+                    """, blocker, transaction))
+                {
+                    revoke.Parameters.AddWithValue("u", user);
+                    await revoke.ExecuteNonQueryAsync();
+                }
+                var pending = writer.CreateAsync(actor, "اختبار التزامن", "Denied after revoke", default);
+                var blocked = await WaitForBlocked(1);
+                await transaction.CommitAsync();
+                Assert.Null(await pending.WaitAsync(TimeSpan.FromSeconds(15)));
+                Assert.True(blocked);
+            }
+            await Execute("UPDATE platform_permission_grants SET active=true WHERE user_id=@u AND permission='platform.organizations.create'");
+
+            // Force two concurrent updates to wait for the same organization lock.
+            // Each audit row must carry exactly the preceding committed name.
+            await using (var blocker = new NpgsqlConnection(adminConnection))
+            {
+                await blocker.OpenAsync();
+                await using var transaction = await blocker.BeginTransactionAsync();
+                await using (var rowLock = new NpgsqlCommand(
+                    "SELECT id FROM public.organizations WHERE id=@org FOR UPDATE", blocker, transaction))
+                {
+                    rowLock.Parameters.AddWithValue("org", organizationId);
+                    await rowLock.ExecuteScalarAsync();
+                }
+                var first = writer.UpdateAsync(actor, organizationId, "متزامن أ", "Concurrent A", default);
+                var second = writer.UpdateAsync(actor, organizationId, "متزامن ب", "Concurrent B", default);
+                var blocked = await WaitForBlocked(2);
+                await transaction.CommitAsync();
+                var results = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(15));
+                Assert.All(results, result => Assert.True(result));
+                Assert.True(blocked);
+            }
+            await using (var chain = new NpgsqlCommand("""
+                SELECT old_name_en,new_name_en FROM public.platform_audit_events
+                WHERE organization_id=@org AND new_name_en IN ('Concurrent A','Concurrent B')
+                ORDER BY occurred_at
+                """, admin))
+            {
+                chain.Parameters.AddWithValue("org", organizationId);
+                await using var reader = await chain.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal("HTTP Updated", reader.GetString(0));
+                var firstName = reader.GetString(1);
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal(firstName, reader.GetString(0));
+                Assert.NotEqual(firstName, reader.GetString(1));
+                var lastName = reader.GetString(1);
+                Assert.False(await reader.ReadAsync());
+                await reader.CloseAsync();
+                await using var finalName = new NpgsqlCommand("SELECT name_en FROM public.organizations WHERE id=@org", admin);
+                finalName.Parameters.AddWithValue("org", organizationId);
+                Assert.Equal(lastName, (string?)await finalName.ExecuteScalarAsync());
+            }
+
+            // A forced audit failure must roll back the actual restricted-login mutations.
+            await Execute("""
+                CREATE FUNCTION test_http_reject_audit() RETURNS trigger LANGUAGE plpgsql AS $http_audit$
+                BEGIN
+                    IF NEW.new_name_en = 'HTTP Rollback' THEN
+                        RAISE EXCEPTION 'Injected audit failure' USING ERRCODE = '55000';
+                    END IF;
+                    RETURN NEW;
+                END;
+                $http_audit$;
+                CREATE TRIGGER test_http_audit_failure BEFORE INSERT ON public.platform_audit_events
+                FOR EACH ROW EXECUTE FUNCTION test_http_reject_audit();
+                """);
+            try
+            {
+                Assert.Equal("55000", (await Assert.ThrowsAsync<PostgresException>(() =>
+                    writer.CreateAsync(actor, "تراجع", "HTTP Rollback", default))).SqlState);
+                Assert.Equal("55000", (await Assert.ThrowsAsync<PostgresException>(() =>
+                    writer.UpdateAsync(actor, organizationId, "تراجع", "HTTP Rollback", default))).SqlState);
+                await using var check = new NpgsqlCommand(
+                    "SELECT count(*) FROM public.organizations WHERE name_en IN ('HTTP Rollback','Denied after revoke')", admin);
+                Assert.Equal(0L, (long)(await check.ExecuteScalarAsync())!);
+            }
+            finally
+            {
+                await Execute("DROP TRIGGER test_http_audit_failure ON public.platform_audit_events; DROP FUNCTION test_http_reject_audit();");
+            }
+
+            // Reapplying baseline must close execution again without changing the records.
+            await Execute(privilegeScript.Replace("msalawi_runtime", runtimeRole, StringComparison.Ordinal));
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, (await Assert.ThrowsAsync<PostgresException>(() =>
+                writer.CreateAsync(actor, "اختبار", "Denied after reset", default))).SqlState);
+
         }
         finally
         {

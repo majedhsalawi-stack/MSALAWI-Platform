@@ -62,9 +62,19 @@ if (authenticationEnabled)
         return organizations is null ? Results.Forbid() : Results.Ok(organizations);
     }).RequireAuthorization();
 
-    // Explicit opt-in: keep writes disabled until runtime grants and signed-token tests are verified.
+    // Explicit opt-in: authorization is also enforced by the database write procedures.
     if (builder.Configuration.GetValue<bool>("Platform:OrganizationWritesEnabled"))
     {
+        app.MapGet("/api/platform/organizations/capabilities", async (
+            IVerifiedIdentityContext identity, PlatformOrganizationDirectory directory,
+            CancellationToken cancellationToken) =>
+        {
+            var verified = identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            var capabilities = await directory.GetCapabilitiesAsync(verified, cancellationToken);
+            return capabilities is null ? Results.Forbid() : Results.Ok(capabilities);
+        }).RequireAuthorization();
+
         app.MapPost("/api/platform/organizations", async (
             OrganizationNames names, IVerifiedIdentityContext identity, PlatformOrganizationWriter writer,
             CancellationToken cancellationToken) =>

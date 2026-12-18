@@ -25,6 +25,7 @@ public sealed class EndpointBoundaryTests
 
     private static readonly string[] WriteRoutes =
     [
+        "GET /api/platform/organizations/capabilities",
         "POST /api/platform/organizations",
         "PUT /api/platform/organizations/{id:guid}"
     ];

@@ -18,4 +18,6 @@ GRANT SELECT ON public.job_titles, public.positions TO msalawi_runtime;
 REVOKE ALL ON public.platform_permission_grants FROM PUBLIC, msalawi_runtime;
 GRANT SELECT ON public.platform_permission_grants TO msalawi_runtime;
 REVOKE ALL ON public.platform_audit_events FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON FUNCTION public.create_platform_organization(text,text,uuid,text,text,uuid) FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON FUNCTION public.update_platform_organization(text,text,uuid,text,text,uuid) FROM PUBLIC, msalawi_runtime;
 COMMIT;

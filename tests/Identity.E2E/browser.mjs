@@ -79,6 +79,14 @@ try {
       assert.equal(response.status(), 403)
     }
     assert.equal(await page.getByRole('heading', {name:'Control center — organization directory'}).count(), 0)
+    assert.equal(await page.getByRole('button', {name:'Add organization', exact:true}).count(), 0)
+    for (const method of ['POST','PUT']) {
+      const suffix = method === 'PUT' ? '/' + a : ''
+      const denied = await page.request.fetch(portal + '/api/platform/organizations' + suffix, {
+        method, headers:{authorization:authorizationHeader}, data:{nameAr:'لا',nameEn:'Denied member write'}
+      })
+      assert.equal(denied.status(), 403)
+    }
     await logout(page)
     console.log('Member: real OIDC login, three tenant directories, cross-tenant denials and logout verified.')
   } finally { await memberContext.close() }
@@ -94,14 +102,26 @@ try {
     await page.getByRole('heading', {name:'Control center — organization directory', exact:true}).waitFor({state:'visible'})
     await page.getByRole('cell', {name:'Pilot Association A', exact:true}).waitFor({state:'visible'})
     await page.getByRole('cell', {name:'Pilot Association B', exact:true}).waitFor({state:'visible'})
-    const response = await page.request.post(portal + '/api/platform/organizations', {
-      headers:{authorization:authorizationHeader}, data:{nameAr:'اختبار',nameEn:'Denied'}
-    })
-    assert.ok([404,405].includes(response.status()), 'Organization writes must stay disabled')
+    // Exercise the real, permission-gated UI against the audited database procedures.
+    await page.getByRole('button', {name:'Add organization', exact:true}).click()
+    await page.getByLabel('Arabic name', {exact:true}).fill('جهة اختبار متصفح')
+    await page.getByLabel('English name', {exact:true}).fill('Pilot Browser Created')
+    const created = page.waitForResponse(r => r.url() === portal + '/api/platform/organizations' && r.request().method() === 'POST', {timeout})
+    await page.getByRole('button', {name:'Save', exact:true}).click()
+    assert.equal((await created).status(), 201)
+    const row = page.getByRole('row').filter({has: page.getByRole('cell', {name:'Pilot Browser Created', exact:true})})
+    await row.getByRole('button', {name:'Edit', exact:true}).click()
+    await page.getByLabel('Arabic name', {exact:true}).fill('جهة اختبار محدثة')
+    await page.getByLabel('English name', {exact:true}).fill('Pilot Browser Updated')
+    const updated = page.waitForResponse(r => r.url().startsWith(portal + '/api/platform/organizations/') && r.request().method() === 'PUT', {timeout})
+    await page.getByRole('button', {name:'Save', exact:true}).click()
+    assert.equal((await updated).status(), 204)
+    await page.getByRole('cell', {name:'Pilot Browser Updated', exact:true}).waitFor({state:'visible'})
+    assert.equal(await page.getByRole('cell', {name:'Pilot Browser Created', exact:true}).count(), 0)
     const tenant = await page.request.get(portal + '/api/organizations/' + a + '/units',
       {headers:{authorization:authorizationHeader}})
     assert.equal(tenant.status(), 403, 'Central read does not grant tenant directory access')
     await logout(page)
-    console.log('Owner: central read-only organization directory, no implicit tenant access, disabled writes and logout verified.')
+    console.log('Owner: actual UI create and update, no implicit tenant access and logout verified.')
   } finally { await ownerContext.close() }
 } finally { await browser.close() }

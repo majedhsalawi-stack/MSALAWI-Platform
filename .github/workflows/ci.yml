@@ -174,7 +174,7 @@ jobs:
       - name: Start disposable PostgreSQL
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --wait postgres
       - name: Migrate and seed synthetic institutions and restricted login
-        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql
+        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql
       - name: Build and start local OIDC lab
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --build
       - name: Verify trusted TLS and real discovery metadata
@@ -203,6 +203,38 @@ jobs:
       - name: Exercise actual browser login, tenant isolation and logout
         working-directory: tests/Identity.E2E
         run: NODE_EXTRA_CA_CERTS="$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" npm test
+      - name: Verify browser mutations and immutable before-after audit
+        run: |
+          set -eu
+          docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres psql -U msalawi_migrator -d msalawi_identity_e2e -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify$
+          DECLARE org_id uuid;
+          BEGIN
+            SELECT id INTO STRICT org_id FROM public.organizations WHERE name_en='Pilot Browser Updated';
+            IF (SELECT count(*) FROM public.platform_audit_events WHERE organization_id=org_id
+                AND actor_id='33333333-3333-4333-8333-333333333333'
+                AND action='platform.organization.created' AND old_name_en IS NULL
+                AND new_name_en='Pilot Browser Created') <> 1 THEN
+              RAISE EXCEPTION 'Create audit missing';
+            END IF;
+            IF (SELECT count(*) FROM public.platform_audit_events WHERE organization_id=org_id
+                AND actor_id='33333333-3333-4333-8333-333333333333'
+                AND action='platform.organization.updated' AND old_name_en='Pilot Browser Created'
+                AND new_name_en='Pilot Browser Updated') <> 1 THEN
+              RAISE EXCEPTION 'Update audit missing';
+            END IF;
+            IF EXISTS (SELECT 1 FROM public.organizations WHERE name_en='Denied member write') THEN
+              RAISE EXCEPTION 'Denied member write persisted';
+            END IF;
+            IF has_table_privilege('msalawi_runtime','public.organizations','INSERT')
+               OR has_table_privilege('msalawi_runtime','public.organizations','UPDATE')
+               OR has_table_privilege('msalawi_runtime','public.platform_audit_events','INSERT')
+               OR has_table_privilege('msalawi_runtime','public.platform_permission_grants','UPDATE') THEN
+              RAISE EXCEPTION 'Runtime has an unexpected direct write grant';
+            END IF;
+          END;
+          $verify$;
+          SQL
       - name: Lab logs
         if: failure()
         run: docker compose -f deployment/docker-compose.identity-e2e.yml logs --no-color --tail 120

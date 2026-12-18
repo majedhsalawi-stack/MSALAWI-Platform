@@ -10,6 +10,7 @@
     <ProjectReference Include="../../source/Presentation/Api/MSALAWI.Presentation.Api.csproj" />
     <ProjectReference Include="../../source/Applications/MSALAWI.Application.csproj" />
     <None Include="../../deployment/database/runtime-privileges.sql" Link="runtime-privileges.sql" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../deployment/database/runtime-platform-writes.sql" Link="runtime-platform-writes.sql" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../source/Infrastructure/MSALAWI.Infrastructure.csproj" />
   </ItemGroup>
 </Project>
