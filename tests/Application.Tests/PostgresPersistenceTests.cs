@@ -9,7 +9,7 @@ using MSALAWI.Application.Access;
 
 namespace MSALAWI.Application.Tests;
 
-public sealed class PostgresPersistenceTests
+public sealed partial class PostgresPersistenceTests
 {
     private sealed record TenantContext(TenantId Tenant) : ITenantContext
     {

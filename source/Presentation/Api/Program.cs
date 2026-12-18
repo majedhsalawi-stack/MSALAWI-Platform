@@ -159,6 +159,9 @@ app.MapPost("/api/people", () => Results.Problem(
 
 app.Run();
 
+// Exposes the entry point to WebApplicationFactory without changing authentication.
+public partial class Program { }
+
 internal sealed record OrganizationNames(string? NameAr, string? NameEn)
 {
     public bool IsValid() => !string.IsNullOrWhiteSpace(NameAr) && !string.IsNullOrWhiteSpace(NameEn)
