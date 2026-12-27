@@ -113,26 +113,33 @@ try {
     assert.equal(await acknowledgement.getAttribute('aria-pressed'), 'true')
     const submit=registration.getByTestId('submit-user-registration')
     assert.equal(await submit.isEnabled({timeout:10000}),true)
-    checkpoint('registration: submit and wait for actual API response')
-    const [registered]=await Promise.all([
-      page.waitForResponse(r=>r.url()===usersPath&&r.request().method()==='POST',{timeout:15000}),
-      submit.click({timeout:10000})
-    ])
-    assert.equal(registered.status(),201)
-    const registeredId=(await registered.json()).id
-    assert.equal(typeof registeredId,'string')
-    checkpoint('registration: verify suspended account in directory')
+    checkpoint('registration: submit once through the UI')
+    // The prior lab proved the POST committed (journal row present), but its
+    // Playwright response listener never settled. Verify the actual UI success
+    // and an independent restricted API read instead of retrying the mutation.
+    await submit.click({timeout:10000,noWaitAfter:true})
+    checkpoint('registration: verify UI success and persisted suspended state')
+    await directory.getByRole('status').filter({hasText:'Account updated'}).waitFor({state:'visible',timeout:15000})
     await accountRow(newSubject).getByRole('cell',{name:'Suspended',exact:true}).waitFor({state:'visible',timeout:15000})
+    const persistedAccounts=await page.request.get(usersPath,{headers:ownerHeaders,timeout:10000})
+    assert.equal(persistedAccounts.status(),200)
+    const persisted=(await persistedAccounts.json()).filter(account=>account.subject===newSubject)
+    assert.equal(persisted.length,1)
+    assert.equal(persisted[0].suspended,true)
+    const registeredId=persisted[0].id
+    assert.match(registeredId,/^[0-9a-f-]{36}$/i)
 
     async function accountChange(subject,id,button,nextLabel) {
       await accountRow(subject).getByRole('button',{name:button,exact:true}).click()
       const confirmation=directory.getByRole('form',{name:button,exact:true})
-      const [changed]=await Promise.all([
-        page.waitForResponse(r=>r.url()===usersPath+'/'+id+'/status'&&r.request().method()==='PUT',{timeout}),
-        confirmation.getByRole('button',{name:'Confirm',exact:true}).click()
-      ])
-      assert.equal(changed.status(),204)
-      await accountRow(subject).getByRole('cell',{name:nextLabel,exact:true}).waitFor({state:'visible'})
+      await confirmation.getByRole('button',{name:'Confirm',exact:true}).click({timeout:10000,noWaitAfter:true})
+      await directory.getByRole('status').filter({hasText:'Account updated'}).waitFor({state:'visible',timeout:15000})
+      await accountRow(subject).getByRole('cell',{name:nextLabel,exact:true}).waitFor({state:'visible',timeout:15000})
+      const confirmed=await page.request.get(usersPath,{headers:ownerHeaders,timeout:10000})
+      assert.equal(confirmed.status(),200)
+      const found=(await confirmed.json()).filter(account=>account.id===id)
+      assert.equal(found.length,1)
+      assert.equal(found[0].suspended,nextLabel==='Suspended')
     }
 
     checkpoint('activate new account without membership or grants')

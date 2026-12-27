@@ -41,3 +41,10 @@ initial suspension, true provider login for the registered identity, no implicit
 same-token suspension/reactivation. Each scenario has a hard process deadline and named checkpoints
 that omit URLs, tokens and passwords. A timeout is a failure, not a passing test; database audit
 verification is required after both scenarios. No test bypasses TLS or authentication.
+
+A diagnosed registration run (CI 77) reached the form submission and recorded exactly one
+`platform.user.registered` audit event, but the Playwright response waiter did not settle.
+The account scenario therefore submits each mutation exactly once, requires the actual UI success
+message and updated row, and independently reads the persisted value with the owner's verified
+token. The signed HTTP integration test still requires 201/204 and tests denial, duplicate
+registration and rollback. The separate database journal assertions remain mandatory.
