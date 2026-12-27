@@ -35,4 +35,7 @@ REVOKE ALL ON FUNCTION public.read_organization_governance(text,text,uuid,uuid,i
 REVOKE ALL ON TABLE public.organization_unit_audit_events FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON FUNCTION public.read_organization_unit_management(text,text,uuid) FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON FUNCTION public.apply_organization_unit(text,text,uuid,uuid,integer,uuid,text,text,text,text,boolean,uuid) FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON TABLE public.organization_position_occupancies, public.organization_workforce_audit_events FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON FUNCTION public.read_organization_workforce(text,text,uuid) FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON FUNCTION public.apply_organization_workforce(text,text,uuid,uuid,text,integer,text,text,text,text,uuid,uuid,boolean,uuid,boolean,uuid) FROM PUBLIC, msalawi_runtime;
 COMMIT;

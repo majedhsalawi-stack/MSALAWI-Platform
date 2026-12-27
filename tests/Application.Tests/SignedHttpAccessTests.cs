@@ -247,6 +247,7 @@ public sealed partial class PostgresPersistenceTests
                 builder.UseSetting("Organization:ProfileWritesEnabled", "true");
                 builder.UseSetting("Organization:GovernanceReadEnabled", "true");
                 builder.UseSetting("Organization:UnitManagementEnabled", "true");
+                builder.UseSetting("Organization:WorkforceManagementEnabled", "true");
             });
             using var writeClient = writable.CreateClient(new WebApplicationFactoryClientOptions
             {
@@ -908,6 +909,137 @@ public sealed partial class PostgresPersistenceTests
                 Assert.Equal("42501",(await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteScalarAsync())).SqlState);
             await using(var denied=new NpgsqlCommand("UPDATE public.organization_units SET active=true",runtime))
                 Assert.Equal("42501",(await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteNonQueryAsync())).SqlState);
+            // Workforce management has its own opt-in; assignment and access are independent.
+            var wfPath=$"/api/organizations/{tenantB.Value}/workforce-management";
+            var wfTitles=wfPath+"/job-titles";var wfPositions=wfPath+"/positions";
+            object TitleBody(int? revision=null,bool active=true,string grade="G5",string code="HTTP-WF-TITLE") =>
+                new {code,nameAr="مسمى اختباري",nameEn="HTTP workforce title",grade,revision,active};
+            object PositionBody(Guid unit,Guid title,int? revision=null,bool active=true,string code="HTTP-WF-POS") =>
+                new {code,unitId=unit,jobTitleId=title,revision,active};
+            object AssignmentBody(int revision,Guid? assignee) => new {revision,assigneeId=assignee,assigned=assignee is not null};
+            await Expect(HttpStatusCode.NotFound,wfPath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,wfPath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,wfTitles,targetToken,TitleBody());
+            await Execute((await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"runtime-organization-workforce.sql")))
+                .Replace("msalawi_runtime",runtimeRole,StringComparison.Ordinal));
+            await UserExpect(HttpStatusCode.Unauthorized,HttpMethod.Get,wfPath,null);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,wfPath,valid);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,wfTitles,staffToken,TitleBody());
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,$"/api/organizations/{tenantA.Value}/workforce-management",targetToken);
+            async Task<Guid> CreateWorkforce(string path,object body)
+            {
+                using var response=await UserRequest(HttpMethod.Post,path,targetToken,body);
+                Assert.Equal(HttpStatusCode.Created,response.StatusCode);
+                using var result=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                return result.RootElement.GetProperty("id").GetGuid();
+            }
+            async Task<JsonDocument> WorkforceView()
+            {
+                using var response=await UserRequest(HttpMethod.Get,wfPath,targetToken);
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                Assert.True(response.Headers.CacheControl?.NoStore??false);
+                return JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            }
+            var wfUnit=await CreateUnit("HTTP-WF-UNIT");
+            var wfTitle=await CreateWorkforce(wfTitles,TitleBody());
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Post,wfTitles,targetToken,TitleBody(code:"http-wf-title"));
+            // Two writes with the same revision: exactly one succeeds.
+            var titleUpdates=await Task.WhenAll(UserRequest(HttpMethod.Put,wfTitles+"/"+wfTitle,targetToken,TitleBody(1,grade:"G6")),
+                UserRequest(HttpMethod.Put,wfTitles+"/"+wfTitle,targetToken,TitleBody(1,grade:"G7")));
+            foreach(var update in titleUpdates)update.Dispose();
+            Assert.Single(titleUpdates,x=>x.StatusCode==HttpStatusCode.NoContent);
+            Assert.Single(titleUpdates,x=>x.StatusCode==HttpStatusCode.Conflict);
+            string wfGrade;
+            using(var view=await WorkforceView())
+            {
+                var row=Assert.Single(view.RootElement.GetProperty("titles").EnumerateArray(),x=>x.GetProperty("id").GetGuid()==wfTitle);
+                Assert.Equal(2,row.GetProperty("revision").GetInt32());
+                wfGrade=row.GetProperty("grade").GetString()!;
+                Assert.Contains(wfGrade,new[]{"G6","G7"});
+                Assert.True(view.RootElement.GetProperty("canManage").GetBoolean());
+            }
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Post,wfPositions,targetToken,PositionBody(foreignUnit,wfTitle));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Post,wfPositions,targetToken,PositionBody(rootUnit,wfTitle));
+            var wfPosition=await CreateWorkforce(wfPositions,PositionBody(wfUnit,wfTitle));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Post,wfPositions,targetToken,PositionBody(wfUnit,wfTitle,code:"http-wf-pos"));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,wfTitles+"/"+wfTitle,targetToken,TitleBody(2,false,wfGrade));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,unitPath+"/"+wfUnit,targetToken,UnitBody("HTTP-WF-UNIT",null,1,false));
+            var wfAssignment=wfPositions+"/"+wfPosition+"/assignment";
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Put,wfAssignment,targetToken,new {revision=1});
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,wfAssignment,targetToken,AssignmentBody(1,user));
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,wfAssignment,targetToken,AssignmentBody(1,staffId));
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,staffPath,targetToken,new {userId=staffId,active=true});
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,wfAssignment,targetToken,AssignmentBody(1,staffId));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,wfAssignment,targetToken,AssignmentBody(1,null));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,wfAssignment,targetToken,AssignmentBody(2,target));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,wfPositions+"/"+wfPosition,targetToken,PositionBody(wfUnit,wfTitle,2,false));
+            using(var view=await WorkforceView())
+            {
+                var row=Assert.Single(view.RootElement.GetProperty("positions").EnumerateArray(),x=>x.GetProperty("id").GetGuid()==wfPosition);
+                Assert.Equal("occupied",row.GetProperty("occupancy").GetString());
+                Assert.Equal(staffId,row.GetProperty("assigneeId").GetGuid());
+                Assert.Equal(2,row.GetProperty("revision").GetInt32());
+            }
+            using(var ordinary=await UserRequest(HttpMethod.Get,$"/api/organizations/{tenantB.Value}/positions",staffToken))
+            {
+                Assert.Equal(HttpStatusCode.OK,ordinary.StatusCode);
+                using var body=JsonDocument.Parse(await ordinary.Content.ReadAsStringAsync());
+                var row=Assert.Single(body.RootElement.EnumerateArray(),x=>x.GetProperty("id").GetGuid()==wfPosition);
+                Assert.False(row.TryGetProperty("assigneeId",out _));
+            }
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,wfPath,staffToken);
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,staffPath,targetToken,new {userId=staffId,active=false});
+            await Expect(HttpStatusCode.Forbidden,accessB,staffToken);
+            using(var view=await WorkforceView())
+            {
+                var row=Assert.Single(view.RootElement.GetProperty("positions").EnumerateArray(),x=>x.GetProperty("id").GetGuid()==wfPosition);
+                Assert.Equal("review",row.GetProperty("occupancy").GetString());
+                Assert.True(row.GetProperty("assigned").GetBoolean());
+            }
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,wfAssignment,targetToken,AssignmentBody(2,null));
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,wfAssignment,targetToken,AssignmentBody(3,null)); // idempotent release
+            await Execute("""
+                CREATE FUNCTION test_http_reject_workforce_audit() RETURNS trigger LANGUAGE plpgsql AS $wf_audit$
+                BEGIN RAISE EXCEPTION 'Injected workforce audit failure' USING ERRCODE='55000'; END;
+                $wf_audit$;
+                CREATE TRIGGER test_http_workforce_audit_failure BEFORE INSERT ON organization_workforce_audit_events
+                    FOR EACH ROW EXECUTE FUNCTION test_http_reject_workforce_audit();
+                """);
+            try
+            {
+                await using var wfSource=NpgsqlDataSource.Create(runtimeConnection);
+                var wfWriter=new OrganizationWorkforceManagement(wfSource);
+                var wfActor=new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject);
+                Assert.Equal("55000",(await Assert.ThrowsAsync<PostgresException>(()=>wfWriter.ApplyAsync(wfActor,tenantB.Value,wfPosition,
+                    new WorkforceChange("assignment",3,AssigneeId:target,Assigned:true),default))).SqlState);
+                using var view=await WorkforceView();
+                var row=Assert.Single(view.RootElement.GetProperty("positions").EnumerateArray(),x=>x.GetProperty("id").GetGuid()==wfPosition);
+                Assert.Equal("vacant",row.GetProperty("occupancy").GetString());
+                Assert.Equal(3,row.GetProperty("revision").GetInt32());
+            }
+            finally
+            {
+                await Execute("DROP TRIGGER test_http_workforce_audit_failure ON organization_workforce_audit_events; DROP FUNCTION test_http_reject_workforce_audit();");
+            }
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,wfPositions+"/"+wfPosition,targetToken,PositionBody(wfUnit,wfTitle,3,false));
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,wfTitles+"/"+wfTitle,targetToken,TitleBody(2,false,wfGrade));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,wfPositions+"/"+wfPosition,targetToken,PositionBody(wfUnit,wfTitle,4,true));
+            using(var view=await WorkforceView())
+            {
+                var rows=view.RootElement.GetProperty("events").EnumerateArray().ToArray();
+                Assert.Equal(7,rows.Length);
+                Assert.Single(rows,x=>x.GetProperty("action").GetString()=="assigned");
+                Assert.Single(rows,x=>x.GetProperty("action").GetString()=="released");
+                Assert.Equal(2,rows.Count(x=>x.GetProperty("before").ValueKind==JsonValueKind.Null));
+                Assert.All(rows,x=>Assert.Equal(target,x.GetProperty("actorId").GetGuid()));
+            }
+            await using(var denied=new NpgsqlCommand("SELECT count(*) FROM public.organization_position_occupancies",runtime))
+                Assert.Equal("42501",(await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteScalarAsync())).SqlState);
+            await using(var denied=new NpgsqlCommand("SELECT count(*) FROM public.organization_workforce_audit_events",runtime))
+                Assert.Equal("42501",(await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteScalarAsync())).SqlState);
+            await using(var denied=new NpgsqlCommand("UPDATE public.positions SET active=false",runtime))
+                Assert.Equal("42501",(await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteNonQueryAsync())).SqlState);
+            await Assert.ThrowsAsync<PostgresException>(()=>Execute("DELETE FROM public.organization_workforce_audit_events WHERE false"));
             // Revocation remains available even when the organization is inactive.
             await Execute("UPDATE organizations SET active=false WHERE id=@b");
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,managerPath,valid,new { userId=target,active=false });
@@ -919,6 +1051,8 @@ public sealed partial class PostgresPersistenceTests
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=true });
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,profilePath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,governancePath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,wfPath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,wfAssignment,targetToken,AssignmentBody(4,target));
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,unitPath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,unitPath+"/"+rootUnit,targetToken,UnitBody("HTTP-ROOT",null,2,true));
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="structure",active=true});
@@ -1224,6 +1358,9 @@ public sealed partial class PostgresPersistenceTests
             var userWriter = new PlatformUserWriter(source);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
                 userWriter.SetStatusAsync(actor,target,true,default))).SqlState);
+            var wfReaderAfterReset=new OrganizationWorkforceManagement(source);
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
+                wfReaderAfterReset.ReadAsync(new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject),tenantB.Value,default))).SqlState);
             var governanceReaderAfterReset=new OrganizationGovernanceReader(source);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
                 governanceReaderAfterReset.ReadAsync(new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject),

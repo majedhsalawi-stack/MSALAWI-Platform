@@ -59,15 +59,25 @@ public sealed class EndpointBoundaryTests
         "PUT /api/organizations/{tenantId:guid}/unit-management/{unitId:guid}"
     ];
 
+    private static readonly string[] WorkforceManagementRoutes =
+    [
+        "GET /api/organizations/{tenantId:guid}/workforce-management",
+        "POST /api/organizations/{tenantId:guid}/workforce-management/job-titles",
+        "PUT /api/organizations/{tenantId:guid}/workforce-management/job-titles/{id:guid}",
+        "POST /api/organizations/{tenantId:guid}/workforce-management/positions",
+        "PUT /api/organizations/{tenantId:guid}/workforce-management/positions/{id:guid}",
+        "PUT /api/organizations/{tenantId:guid}/workforce-management/positions/{id:guid}/assignment"
+    ];
+
     public static IEnumerable<object[]> EndpointConfigurations()
     {
-        for (var mask=0;mask<256;mask++)
-            yield return Enumerable.Range(0,8).Select(bit=>(object)((mask&(1<<bit))!=0)).ToArray();
+        for (var mask=0;mask<512;mask++)
+            yield return Enumerable.Range(0,9).Select(bit=>(object)((mask&(1<<bit))!=0)).ToArray();
     }
 
     [Theory]
     [MemberData(nameof(EndpointConfigurations))]
-    public async Task Registered_routes_and_authorization_match_fail_closed_configuration(bool auth, bool writes, bool userWrites, bool managerWrites, bool staffWrites, bool profileWrites, bool governanceRead, bool unitManagement)
+    public async Task Registered_routes_and_authorization_match_fail_closed_configuration(bool auth, bool writes, bool userWrites, bool managerWrites, bool staffWrites, bool profileWrites, bool governanceRead, bool unitManagement, bool workforceManagement)
     {
         using var factory = new WebApplicationFactory<global::Program>().WithWebHostBuilder(builder =>
         {
@@ -84,6 +94,7 @@ public sealed class EndpointBoundaryTests
             builder.UseSetting("Organization:ProfileWritesEnabled", profileWrites.ToString());
             builder.UseSetting("Organization:GovernanceReadEnabled", governanceRead.ToString());
             builder.UseSetting("Organization:UnitManagementEnabled", unitManagement.ToString());
+            builder.UseSetting("Organization:WorkforceManagementEnabled", workforceManagement.ToString());
         });
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -112,6 +123,7 @@ public sealed class EndpointBoundaryTests
         if (auth && profileWrites) expected = expected.Concat(ProfileWriteRoutes);
         if (auth && governanceRead) expected = expected.Concat(GovernanceReadRoutes);
         if (auth && unitManagement) expected = expected.Concat(UnitManagementRoutes);
+        if (auth && workforceManagement) expected = expected.Concat(WorkforceManagementRoutes);
 
         // An added route or method must receive intentional security review.
         Assert.Equal(expected.OrderBy(key => key, StringComparer.Ordinal).ToArray(),
@@ -126,7 +138,7 @@ public sealed class EndpointBoundaryTests
         if (auth)
         {
             var placeholder = Guid.NewGuid().ToString();
-            foreach (var route in ReadRoutes.Concat(writes ? WriteRoutes : []).Concat(userWrites ? UserWriteRoutes : []).Concat(managerWrites ? ManagerWriteRoutes : []).Concat(staffWrites ? StaffWriteRoutes : []).Concat(profileWrites ? ProfileWriteRoutes : []).Concat(governanceRead ? GovernanceReadRoutes : []).Concat(unitManagement ? UnitManagementRoutes : []))
+            foreach (var route in ReadRoutes.Concat(writes ? WriteRoutes : []).Concat(userWrites ? UserWriteRoutes : []).Concat(managerWrites ? ManagerWriteRoutes : []).Concat(staffWrites ? StaffWriteRoutes : []).Concat(profileWrites ? ProfileWriteRoutes : []).Concat(governanceRead ? GovernanceReadRoutes : []).Concat(unitManagement ? UnitManagementRoutes : []).Concat(workforceManagement ? WorkforceManagementRoutes : []))
             {
                 var parts = route.Split(' ', 2);
                 var path = parts[1].Replace("{tenantId:guid}", placeholder).Replace("{id:guid}", placeholder).Replace("{unitId:guid}", placeholder);

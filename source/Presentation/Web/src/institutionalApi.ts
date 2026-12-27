@@ -25,6 +25,14 @@ export interface UnitManagementSnapshot { snapshotAt: string; canManage: boolean
 export interface JobTitle { id: string; code: string; nameAr: string; nameEn: string; active: boolean }
 export interface Position { id: string; unitId: string; jobTitleId: string; code: string; titleAr: string; titleEn: string; active: boolean }
 
+export interface WorkforceTitle extends JobTitle { grade: string|null; revision: number }
+export interface WorkforcePosition { id: string; code: string; unitId: string; jobTitleId: string; active: boolean; revision: number; assigned: boolean; assigneeId: string|null; occupancy: 'vacant'|'occupied'|'review'|'inactive' }
+export interface WorkforceTitleInput { code: string; nameAr: string; nameEn: string; grade: string|null; active?: boolean; revision?: number }
+export interface WorkforcePositionInput { code: string; unitId: string; jobTitleId: string; active?: boolean; revision?: number }
+export interface WorkforceAssignmentInput { assigneeId: string|null; assigned: boolean; revision: number }
+export interface WorkforceEvent { id: string; entity: 'title'|'position'; entityId: string; actorId: string|null; action: 'created'|'updated'|'assigned'|'released'; occurredAt: string; before: WorkforceTitle|Omit<WorkforcePosition,'occupancy'>|null; after: WorkforceTitle|Omit<WorkforcePosition,'occupancy'> }
+export interface WorkforceSnapshot { snapshotAt: string; canManage: boolean; eventLimit: number; candidateLimit: number; candidateTotal: number; candidates: {userId:string;subject:string}[]; units: Pick<Unit,'id'|'code'|'nameAr'|'nameEn'|'active'>[]; titles: WorkforceTitle[]; positions: WorkforcePosition[]; events: WorkforceEvent[] }
+
 export class ApiError extends Error {
   constructor(public readonly status: number) { super('API request failed: ' + status) }
 }
@@ -46,7 +54,7 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     if (!response.ok) throw new ApiError(response.status)
     return await response.json() as T
   }
-  async function write(path: string, method: 'POST' | 'PUT', names: UnitManagementInput | OrganizationNames | {active: boolean} | {subject: string} | {suspended: boolean} | {userId: string; active: boolean} | {userId: string; profile: RoleProfileKey; active: boolean}, signal?: AbortSignal): Promise<void> {
+  async function write(path: string, method: 'POST' | 'PUT', names: WorkforceTitleInput | WorkforcePositionInput | WorkforceAssignmentInput | UnitManagementInput | OrganizationNames | {active: boolean} | {subject: string} | {suspended: boolean} | {userId: string; active: boolean} | {userId: string; profile: RoleProfileKey; active: boolean}, signal?: AbortSignal): Promise<void> {
     const token = await getToken()
     if (!token.trim()) throw new ApiError(401)
     const response = await fetch(path, {
@@ -68,7 +76,14 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
       throw new Error('Invalid organization identifier')
     return '/api/organizations/' + tenant + '/' + resource
   }
+  function workforce(tenant:string) { return '/api/organizations/'+organizationId(tenant)+'/workforce-management' }
   return {
+    workforceManagement: (tenant:string, signal?:AbortSignal) => read<WorkforceSnapshot>(workforce(tenant),signal),
+    createJobTitle: (tenant:string, input:WorkforceTitleInput, signal?:AbortSignal) => write(workforce(tenant)+'/job-titles','POST',input,signal),
+    updateJobTitle: (tenant:string,id:string,input:WorkforceTitleInput,signal?:AbortSignal) => write(workforce(tenant)+'/job-titles/'+organizationId(id),'PUT',input,signal),
+    createPosition: (tenant:string,input:WorkforcePositionInput,signal?:AbortSignal) => write(workforce(tenant)+'/positions','POST',input,signal),
+    updatePosition: (tenant:string,id:string,input:WorkforcePositionInput,signal?:AbortSignal) => write(workforce(tenant)+'/positions/'+organizationId(id),'PUT',input,signal),
+    setPositionAssignment: (tenant:string,id:string,input:WorkforceAssignmentInput,signal?:AbortSignal) => write(workforce(tenant)+'/positions/'+organizationId(id)+'/assignment','PUT',input,signal),
     unitManagement: (tenant: string, signal?: AbortSignal) => read<UnitManagementSnapshot>('/api/organizations/'+organizationId(tenant)+'/unit-management',signal),
     createUnit: (tenant: string, input: UnitManagementInput, signal?: AbortSignal) => write('/api/organizations/'+organizationId(tenant)+'/unit-management','POST',input,signal),
     updateUnit: (tenant: string, id: string, input: UnitManagementInput, signal?: AbortSignal) => write('/api/organizations/'+organizationId(tenant)+'/unit-management/'+organizationId(id),'PUT',input,signal),

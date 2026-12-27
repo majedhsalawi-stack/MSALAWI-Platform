@@ -41,6 +41,7 @@ if (authenticationEnabled)
     builder.Services.AddScoped<OrganizationGovernanceReader>();
     builder.Services.AddScoped<OrganizationUnitDirectory>();
     builder.Services.AddScoped<OrganizationUnitManagement>();
+    builder.Services.AddScoped<OrganizationWorkforceManagement>();
     builder.Services.AddScoped<JobTitleDirectory>();
     builder.Services.AddScoped<PositionDirectory>();
 }
@@ -307,6 +308,47 @@ if (authenticationEnabled)
             SaveUnit(tenantId,unitId,input,false,http,identity,manager,cancellationToken)).RequireAuthorization();
     }
 
+    if (builder.Configuration.GetValue<bool>("Organization:WorkforceManagementEnabled"))
+    {
+        app.MapGet("/api/organizations/{tenantId:guid}/workforce-management", async (
+            Guid tenantId,HttpContext http,IVerifiedIdentityContext identity,OrganizationWorkforceManagement manager,CancellationToken cancellationToken) =>
+        {
+            http.Response.Headers.CacheControl="no-store";
+            var verified=identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            if (tenantId==Guid.Empty) return Results.BadRequest();
+            try
+            {
+                var result=await manager.ReadAsync(verified,tenantId,cancellationToken);
+                return result is null ? Results.Forbid() : Results.Content(result,"application/json");
+            }
+            catch(PostgresException error) when(error.SqlState==PostgresErrorCodes.InsufficientPrivilege)
+            {
+                return Results.Forbid();
+            }
+        }).RequireAuthorization();
+        app.MapPost("/api/organizations/{tenantId:guid}/workforce-management/job-titles", (
+            Guid tenantId,WorkforceTitleInput input,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationWorkforceManagement manager,CancellationToken cancellationToken) =>
+            SaveWorkforce(tenantId,Guid.NewGuid(),input.Change(),true,http,identity,manager,cancellationToken)).RequireAuthorization();
+        app.MapPut("/api/organizations/{tenantId:guid}/workforce-management/job-titles/{id:guid}", (
+            Guid tenantId,Guid id,WorkforceTitleInput input,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationWorkforceManagement manager,CancellationToken cancellationToken) =>
+            SaveWorkforce(tenantId,id,input.Change(),false,http,identity,manager,cancellationToken)).RequireAuthorization();
+        app.MapPost("/api/organizations/{tenantId:guid}/workforce-management/positions", (
+            Guid tenantId,WorkforcePositionInput input,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationWorkforceManagement manager,CancellationToken cancellationToken) =>
+            SaveWorkforce(tenantId,Guid.NewGuid(),input.Change(),true,http,identity,manager,cancellationToken)).RequireAuthorization();
+        app.MapPut("/api/organizations/{tenantId:guid}/workforce-management/positions/{id:guid}", (
+            Guid tenantId,Guid id,WorkforcePositionInput input,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationWorkforceManagement manager,CancellationToken cancellationToken) =>
+            SaveWorkforce(tenantId,id,input.Change(),false,http,identity,manager,cancellationToken)).RequireAuthorization();
+        app.MapPut("/api/organizations/{tenantId:guid}/workforce-management/positions/{id:guid}/assignment", (
+            Guid tenantId,Guid id,WorkforceAssignmentInput input,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationWorkforceManagement manager,CancellationToken cancellationToken) =>
+            SaveWorkforce(tenantId,id,input.Change(),false,http,identity,manager,cancellationToken)).RequireAuthorization();
+    }
+
     app.MapGet("/api/organizations", async (
         IVerifiedIdentityContext identity, OrganizationDirectory directory,
         CancellationToken cancellationToken) =>
@@ -408,6 +450,33 @@ static async Task<IResult> SaveUnit(Guid tenant,Guid id,UnitManagementInput inpu
     }
 }
 
+static async Task<IResult> SaveWorkforce(Guid tenant,Guid id,WorkforceChange input,bool create,HttpContext http,
+    IVerifiedIdentityContext identity,OrganizationWorkforceManagement manager,CancellationToken cancellationToken)
+{
+    http.Response.Headers.CacheControl="no-store";
+    var verified=identity.GetIdentity();
+    if (verified is null) return Results.Unauthorized();
+    if (tenant==Guid.Empty || id==Guid.Empty || !input.IsValid(create)) return Results.BadRequest();
+    if (create) input=input with { Active=true };
+    try
+    {
+        var result=await manager.ApplyAsync(verified,tenant,id,input,cancellationToken);
+        if (result is null) return Results.Forbid();
+        return create ? Results.Created($"/api/organizations/{tenant}/workforce-management",new { id=result.Value }) : Results.NoContent();
+    }
+    catch(PostgresException error) when(error.SqlState is "42501" or "40001" or "23505" or "23514" or "23503" or "22023")
+    {
+        return error.SqlState switch
+        {
+            "42501" => Results.Forbid(),
+            "40001" => Results.Conflict(new { error="workforce_revision_conflict" }),
+            "23505" => Results.Conflict(new { error="duplicate_workforce_code" }),
+            "23514" or "23503" => Results.Conflict(new { error="workforce_dependency_conflict" }),
+            _ => Results.BadRequest()
+        };
+    }
+}
+
 // Exposes the entry point to WebApplicationFactory without changing authentication.
 public partial class Program { }
 
@@ -427,3 +496,16 @@ internal sealed record ManagerAssignment(Guid? UserId, bool? Active);
 internal sealed record StaffAssignment(Guid? UserId, bool? Active);
 
 internal sealed record StaffProfileAssignment(Guid? UserId, string? Profile, bool? Active);
+
+internal sealed record WorkforceTitleInput(string? Code,string? NameAr,string? NameEn,string? Grade,bool? Active,int? Revision)
+{
+    public WorkforceChange Change()=>new("title",Revision,Code,NameAr,NameEn,Grade,Active:Active);
+}
+internal sealed record WorkforcePositionInput(string? Code,Guid? UnitId,Guid? JobTitleId,bool? Active,int? Revision)
+{
+    public WorkforceChange Change()=>new("position",Revision,Code,UnitId:UnitId,JobTitleId:JobTitleId,Active:Active);
+}
+internal sealed record WorkforceAssignmentInput(Guid? AssigneeId,bool? Assigned,int? Revision)
+{
+    public WorkforceChange Change()=>new("assignment",Revision,AssigneeId:AssigneeId,Assigned:Assigned);
+}
