@@ -98,19 +98,31 @@ try {
     await accountRow(ownerId).getByRole('cell',{name:'Protected account',exact:true}).waitFor({state:'visible'})
     assert.equal((await page.request.put(usersPath+'/'+ownerId+'/status',{headers:ownerHeaders,data:{suspended:true}})).status(),403)
 
-    checkpoint('register new local binding using the UI')
-    await directory.getByRole('button',{name:'Register user',exact:true}).click()
-    const registration=directory.getByRole('form',{name:'Register user',exact:true})
-    await registration.getByLabel('Provider subject (sub)',{exact:true}).fill(newSubject)
-    await registration.getByRole('checkbox',{name:'I verified the permanent subject with the trusted identity provider',exact:true}).check()
+    checkpoint('registration: open form')
+    await page.getByTestId('register-platform-user').click({timeout:10000})
+    const registration=page.getByTestId('platform-user-registration')
+    await registration.waitFor({state:'visible',timeout:10000})
+    checkpoint('registration: fill provider subject')
+    const subjectInput=registration.getByTestId('provider-subject')
+    await subjectInput.fill(newSubject,{timeout:10000})
+    assert.equal(await subjectInput.inputValue({timeout:10000}),newSubject)
+    checkpoint('registration: explicitly confirm verified provider subject')
+    const acknowledgement=registration.getByTestId('verify-provider-subject')
+    assert.equal(await acknowledgement.getAttribute('aria-pressed'), 'false')
+    await acknowledgement.click({timeout:10000})
+    assert.equal(await acknowledgement.getAttribute('aria-pressed'), 'true')
+    const submit=registration.getByTestId('submit-user-registration')
+    assert.equal(await submit.isEnabled({timeout:10000}),true)
+    checkpoint('registration: submit and wait for actual API response')
     const [registered]=await Promise.all([
-      page.waitForResponse(r=>r.url()===usersPath&&r.request().method()==='POST',{timeout}),
-      registration.getByRole('button',{name:'Confirm',exact:true}).click()
+      page.waitForResponse(r=>r.url()===usersPath&&r.request().method()==='POST',{timeout:15000}),
+      submit.click({timeout:10000})
     ])
     assert.equal(registered.status(),201)
     const registeredId=(await registered.json()).id
     assert.equal(typeof registeredId,'string')
-    await accountRow(newSubject).getByRole('cell',{name:'Suspended',exact:true}).waitFor({state:'visible'})
+    checkpoint('registration: verify suspended account in directory')
+    await accountRow(newSubject).getByRole('cell',{name:'Suspended',exact:true}).waitFor({state:'visible',timeout:15000})
 
     async function accountChange(subject,id,button,nextLabel) {
       await accountRow(subject).getByRole('button',{name:button,exact:true}).click()

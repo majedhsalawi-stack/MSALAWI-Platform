@@ -8,12 +8,12 @@ type Snapshot = { client: Client; users: PlatformUser[]; capabilities: PlatformU
 const noWrites = {canCreate:false,canSetStatus:false}
 const copy = {
   ar: {title:'الإدارة المركزية — حسابات المستخدمين', subject:'معرّف الهوية لدى المزود (sub)', status:'الحالة', actions:'الإجراءات',
-    active:'مفعّل', suspended:'معطّل', protected:'حساب محمي', register:'تسجيل مستخدم', verify:'تحققت من المعرّف الدائم لدى مزود الهوية المعتمد',
+    active:'مفعّل', suspended:'معطّل', protected:'حساب محمي', register:'تسجيل مستخدم', verify:'تأكيد التحقق من المعرّف لدى مزود الهوية المعتمد', verified:'تم تأكيد المعرّف',
     hint:'يبدأ الحساب معطّلًا دون عضويات أو صلاحيات. لا تُنشئ هذه العملية حسابًا لدى مزود الهوية.',
     suspend:'تعطيل الحساب', enable:'تفعيل الحساب', suspendHint:'سيُرفض الوصول إلى بيانات المنصة في الطلبات التالية.', enableHint:'ستعود الصلاحيات الممنوحة سابقًا فقط.',
     confirm:'تأكيد', cancel:'إلغاء', saved:'تم تحديث الحساب', denied:'تم رفض العملية أو الحساب مسجل مسبقًا', error:'تعذر حفظ التغيير؛ تحقق من القائمة قبل المحاولة'},
   en: {title:'Control center — user accounts', subject:'Provider subject (sub)', status:'Status', actions:'Actions',
-    active:'Enabled', suspended:'Suspended', protected:'Protected account', register:'Register user', verify:'I verified the permanent subject with the trusted identity provider',
+    active:'Enabled', suspended:'Suspended', protected:'Protected account', register:'Register user', verify:'Confirm verified provider subject', verified:'Provider subject confirmed',
     hint:'The account starts suspended, with no memberships or permissions. This does not create an identity-provider account.',
     suspend:'Suspend account', enable:'Enable account', suspendHint:'Subsequent requests for platform data will be denied.', enableHint:'Only previously granted access will be restored.',
     confirm:'Confirm', cancel:'Cancel', saved:'Account updated', denied:'Operation denied or account already registered', error:'Unable to save; check the directory before retrying'}
@@ -71,12 +71,15 @@ export function PlatformUsers({client,lang}:{client:Client;lang:'ar'|'en'}) {
   function cancel() {setRegistering(false);setPending(null);setSubject('');setVerified(false)}
   return <section className="panel" role="region" aria-labelledby="platform-users-heading" dir={lang==='ar'?'rtl':'ltr'} lang={lang}>
     <h2 id="platform-users-heading">{t.title}</h2>
-    {capabilities.canCreate && <button className="language" disabled={blocked} onClick={()=>{setRegistering(true);setFeedback(null)}}>{t.register}</button>}
+    {capabilities.canCreate && <button className="language" data-testid="register-platform-user" type="button" disabled={blocked} onClick={()=>{setRegistering(true);setFeedback(null)}}>{t.register}</button>}
     {feedback && <p role={feedback==='saved'?'status':'alert'}>{t[feedback]}</p>}
-    {registering && capabilities.canCreate && <form className="organization-editor" aria-label={t.register} onSubmit={mutate}>
-      <p>{t.hint}</p><label>{t.subject}<input dir="ltr" value={subject} maxLength={255} required disabled={busy} onChange={e=>setSubject(e.target.value)}/></label>
-      <label className="identity-verification"><input type="checkbox" checked={verified} disabled={busy} onChange={e=>setVerified(e.target.checked)}/>{t.verify}</label>
-      <div className="platform-directory-toolbar"><button className="language" type="submit" disabled={busy||!verified||!/^[!-~]{1,255}$/.test(subject)}>{t.confirm}</button>
+    {registering && capabilities.canCreate && <form className="organization-editor" data-testid="platform-user-registration" aria-label={t.register} onSubmit={mutate}>
+      <p>{t.hint}</p><label>{t.subject}<input data-testid="provider-subject" dir="ltr" value={subject} maxLength={255} required disabled={busy} onChange={e=>{setSubject(e.target.value);setVerified(false)}}/></label>
+      <button data-testid="verify-provider-subject" className="language identity-verification" type="button"
+        aria-pressed={verified} disabled={busy||!/^[!-~]{1,255}$/.test(subject)} onClick={()=>setVerified(v=>!v)}>
+        {verified?t.verified:t.verify}
+      </button>
+      <div className="platform-directory-toolbar"><button data-testid="submit-user-registration" className="language" type="submit" disabled={busy||!verified||!/^[!-~]{1,255}$/.test(subject)}>{t.confirm}</button>
       <button className="language" type="button" disabled={busy} onClick={cancel}>{t.cancel}</button></div>
     </form>}
     {pending && capabilities.canSetStatus && <form className="organization-editor" aria-label={pending.suspended?t.enable:t.suspend} onSubmit={mutate}>

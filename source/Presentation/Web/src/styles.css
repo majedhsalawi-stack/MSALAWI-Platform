@@ -2,4 +2,4 @@
 
 .platform-directory-toolbar{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}.organization-editor{display:grid;gap:12px;border:1px solid #dce6e7;border-radius:10px;padding:16px;margin:12px 0 20px;background:#f4f8f8}.organization-editor h3{margin:0;font-size:17px}.organization-editor label{display:grid;gap:6px;font-weight:600;font-size:14px}.organization-editor input{font:inherit;border:1px solid #b5c9ca;border-radius:8px;padding:10px;background:white;min-width:0;width:100%}.organization-editor input:focus{outline:2px solid #176a60;outline-offset:1px}.language:disabled{opacity:.55;cursor:not-allowed}
 
-.organization-editor .identity-verification{display:flex;align-items:flex-start;gap:10px}.organization-editor .identity-verification input[type="checkbox"]{flex:none;width:19px;height:19px;margin:2px 0 0;padding:0;accent-color:#176a60}
+.organization-editor .identity-verification{justify-self:start;text-align:start}.organization-editor .identity-verification[aria-pressed="true"]{background:#e1f1e9;border-color:#176a60;color:#105b50}

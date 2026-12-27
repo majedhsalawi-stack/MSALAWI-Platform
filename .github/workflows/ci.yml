@@ -275,6 +275,10 @@ jobs:
           END;
           $verify$;
           SQL
+      - name: Diagnostic account journal counts (synthetic lab only)
+        if: failure()
+        run: |
+          docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres psql -U msalawi_migrator -d msalawi_identity_e2e -v ON_ERROR_STOP=1 -c "SELECT action,count(*) FROM public.platform_user_audit_events GROUP BY action ORDER BY action;"
       - name: Lab logs
         if: failure()
         run: docker compose -f deployment/docker-compose.identity-e2e.yml logs --no-color --tail 120
