@@ -872,7 +872,7 @@ public sealed partial class PostgresPersistenceTests
                 using var view=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
                 Assert.True(view.RootElement.GetProperty("canManage").GetBoolean());
                 var units=view.RootElement.GetProperty("units").EnumerateArray().ToArray();
-                var child=Assert.Single(units.Where(x=>x.GetProperty("id").GetGuid()==childUnit));
+                var child=Assert.Single(units,x=>x.GetProperty("id").GetGuid()==childUnit);
                 Assert.Equal(3,child.GetProperty("revision").GetInt32());
                 Assert.Equal(rootUnit,child.GetProperty("parentId").GetGuid());
                 Assert.False(child.GetProperty("active").GetBoolean());
@@ -893,9 +893,9 @@ public sealed partial class PostgresPersistenceTests
             {
                 await using var unitSource=NpgsqlDataSource.Create(runtimeConnection);
                 var unitManager=new OrganizationUnitManagement(unitSource);
-                var actor=new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject);
+                var unitActor=new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject);
                 var rollbackId=Guid.NewGuid();
-                Assert.Equal("55000",(await Assert.ThrowsAsync<PostgresException>(()=>unitManager.ApplyAsync(actor,tenantB.Value,rollbackId,
+                Assert.Equal("55000",(await Assert.ThrowsAsync<PostgresException>(()=>unitManager.ApplyAsync(unitActor,tenantB.Value,rollbackId,
                     new UnitManagementInput(null,"HTTP-ROLLBACK","وحدة","Rollback","department",true,null),default))).SqlState);
                 await using var check=new NpgsqlCommand($"SELECT count(*) FROM public.organization_units WHERE id='{rollbackId}'",admin);
                 Assert.Equal(0L,(long)(await check.ExecuteScalarAsync())!);
