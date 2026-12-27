@@ -246,6 +246,7 @@ public sealed partial class PostgresPersistenceTests
                 builder.UseSetting("Organization:StaffWritesEnabled", "true");
                 builder.UseSetting("Organization:ProfileWritesEnabled", "true");
                 builder.UseSetting("Organization:GovernanceReadEnabled", "true");
+                builder.UseSetting("Organization:UnitManagementEnabled", "true");
             });
             using var writeClient = writable.CreateClient(new WebApplicationFactoryClientOptions
             {
@@ -824,6 +825,89 @@ public sealed partial class PostgresPersistenceTests
             await Execute("UPDATE organizations SET active=false WHERE id=@b");
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,governancePath,targetToken);
             await Execute("UPDATE organizations SET active=true WHERE id=@b");
+            // Unit management requires separate opt-in, live local authority and a matching revision.
+            var unitPath=$"/api/organizations/{tenantB.Value}/unit-management";
+            await Expect(HttpStatusCode.NotFound,unitPath,targetToken);
+            object UnitBody(string code,Guid? parent=null,int? revision=null,bool active=true,string name="Managed unit") =>
+                new { parentId=parent,code,nameAr="وحدة تجريبية",nameEn=name,unitType="department",active,revision };
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,unitPath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,unitPath,targetToken,UnitBody("HTTP-ROOT"));
+            await Execute((await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"runtime-organization-unit-management.sql")))
+                .Replace("msalawi_runtime",runtimeRole,StringComparison.Ordinal));
+            await UserExpect(HttpStatusCode.Unauthorized,HttpMethod.Get,unitPath,null);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,unitPath,valid);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,unitPath,staffToken,UnitBody("DENIED"));
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,$"/api/organizations/{tenantA.Value}/unit-management",targetToken);
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Post,unitPath,targetToken,UnitBody("invalid code!"));
+            async Task<Guid> CreateUnit(string code,Guid? parent=null)
+            {
+                using var response=await UserRequest(HttpMethod.Post,unitPath,targetToken,UnitBody(code,parent));
+                Assert.Equal(HttpStatusCode.Created,response.StatusCode);
+                using var body=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                return body.RootElement.GetProperty("id").GetGuid();
+            }
+            var rootUnit=await CreateUnit("HTTP-ROOT");
+            var childUnit=await CreateUnit("HTTP-CHILD",rootUnit);
+            var foreignUnit=Guid.NewGuid();
+            await Execute($"INSERT INTO organization_units(tenant_id,id,code,name_ar,name_en,unit_type) VALUES (@a,'{foreignUnit}','FOREIGN-UNIT','وحدة','Foreign unit','department')");
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Post,unitPath,targetToken,UnitBody("http-root"));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Post,unitPath,targetToken,UnitBody("BAD-PARENT",foreignUnit));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,unitPath+"/"+rootUnit,targetToken,UnitBody("HTTP-ROOT",childUnit,1));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,unitPath+"/"+childUnit,targetToken,UnitBody("HTTP-CHILD",childUnit,1));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,unitPath+"/"+rootUnit,targetToken,UnitBody("HTTP-ROOT",null,1,false));
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,unitPath+"/"+childUnit,targetToken,UnitBody("HTTP-CHILD",rootUnit,1,true,"Renamed child"));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,unitPath+"/"+childUnit,targetToken,UnitBody("HTTP-CHILD",rootUnit,1,true,"Stale"));
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,unitPath+"/"+childUnit,targetToken,UnitBody("HTTP-CHILD",rootUnit,2,true,"Renamed child"));
+            var testJob=Guid.NewGuid();var testPosition=Guid.NewGuid();
+            await Execute($"INSERT INTO job_titles(tenant_id,id,code,name_ar,name_en) VALUES (@b,'{testJob}','HTTP-JOB','وظيفة','Test job'); INSERT INTO positions(tenant_id,id,unit_id,job_title_id,code) VALUES (@b,'{testPosition}','{childUnit}','{testJob}','HTTP-POSITION')");
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,unitPath+"/"+childUnit,targetToken,UnitBody("HTTP-CHILD",rootUnit,2,false,"Renamed child"));
+            await Execute($"UPDATE positions SET active=false WHERE tenant_id=@b AND id='{testPosition}'");
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,unitPath+"/"+childUnit,targetToken,UnitBody("HTTP-CHILD",rootUnit,2,false,"Renamed child"));
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,unitPath+"/"+rootUnit,targetToken,UnitBody("HTTP-ROOT",null,1,false));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,unitPath+"/"+childUnit,targetToken,UnitBody("HTTP-CHILD",rootUnit,3,true,"Renamed child"));
+            using(var response=await UserRequest(HttpMethod.Get,unitPath,targetToken))
+            {
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                Assert.True(response.Headers.CacheControl?.NoStore??false);
+                using var view=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                Assert.True(view.RootElement.GetProperty("canManage").GetBoolean());
+                var units=view.RootElement.GetProperty("units").EnumerateArray().ToArray();
+                var child=Assert.Single(units.Where(x=>x.GetProperty("id").GetGuid()==childUnit));
+                Assert.Equal(3,child.GetProperty("revision").GetInt32());
+                Assert.Equal(rootUnit,child.GetProperty("parentId").GetGuid());
+                Assert.False(child.GetProperty("active").GetBoolean());
+                Assert.DoesNotContain(units,x=>x.GetProperty("id").GetGuid()==foreignUnit);
+                var events=view.RootElement.GetProperty("events").EnumerateArray().ToArray();
+                Assert.Equal(5,events.Length);
+                Assert.All(events,e=>Assert.Equal(target,e.GetProperty("actorId").GetGuid()));
+                Assert.Equal(2,events.Count(e=>e.GetProperty("before").ValueKind==JsonValueKind.Null));
+            }
+            await Execute("""
+                CREATE FUNCTION test_http_reject_unit_audit() RETURNS trigger LANGUAGE plpgsql AS $unit_audit$
+                BEGIN RAISE EXCEPTION 'Injected unit audit failure' USING ERRCODE='55000'; END;
+                $unit_audit$;
+                CREATE TRIGGER test_http_unit_audit_failure BEFORE INSERT ON organization_unit_audit_events
+                    FOR EACH ROW EXECUTE FUNCTION test_http_reject_unit_audit();
+                """);
+            try
+            {
+                await using var unitSource=NpgsqlDataSource.Create(runtimeConnection);
+                var unitManager=new OrganizationUnitManagement(unitSource);
+                var actor=new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject);
+                var rollbackId=Guid.NewGuid();
+                Assert.Equal("55000",(await Assert.ThrowsAsync<PostgresException>(()=>unitManager.ApplyAsync(actor,tenantB.Value,rollbackId,
+                    new UnitManagementInput(null,"HTTP-ROLLBACK","وحدة","Rollback","department",true,null),default))).SqlState);
+                await using var check=new NpgsqlCommand($"SELECT count(*) FROM public.organization_units WHERE id='{rollbackId}'",admin);
+                Assert.Equal(0L,(long)(await check.ExecuteScalarAsync())!);
+            }
+            finally
+            {
+                await Execute("DROP TRIGGER test_http_unit_audit_failure ON organization_unit_audit_events; DROP FUNCTION test_http_reject_unit_audit();");
+            }
+            await using(var denied=new NpgsqlCommand("SELECT count(*) FROM public.organization_unit_audit_events",runtime))
+                Assert.Equal("42501",(await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteScalarAsync())).SqlState);
+            await using(var denied=new NpgsqlCommand("UPDATE public.organization_units SET active=true",runtime))
+                Assert.Equal("42501",(await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteNonQueryAsync())).SqlState);
             // Revocation remains available even when the organization is inactive.
             await Execute("UPDATE organizations SET active=false WHERE id=@b");
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,managerPath,valid,new { userId=target,active=false });
@@ -835,6 +919,8 @@ public sealed partial class PostgresPersistenceTests
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=true });
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,profilePath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,governancePath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,unitPath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,unitPath+"/"+rootUnit,targetToken,UnitBody("HTTP-ROOT",null,2,true));
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="structure",active=true});
             await using(var journal=new NpgsqlCommand("""
                 SELECT old_active,new_active,membership_created FROM public.platform_manager_audit_events

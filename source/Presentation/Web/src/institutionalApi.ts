@@ -18,6 +18,10 @@ export interface OrganizationStaffState { canManage: boolean; members: Organizat
 export interface PlatformUserCapabilities { canCreate: boolean; canSetStatus: boolean }
 export interface OrganizationNames { nameAr: string; nameEn: string }
 export interface Unit { id: string; parentId: string | null; code: string; nameAr: string; nameEn: string; unitType: string; active: boolean }
+export interface ManagedUnit extends Unit { revision: number }
+export interface UnitManagementInput { parentId: string|null; code: string; nameAr: string; nameEn: string; unitType: string; active?: boolean; revision?: number }
+export interface UnitAuditEvent { id: string; unitId: string; actorId: string|null; occurredAt: string; action: 'created'|'updated'; before: ManagedUnit|null; after: ManagedUnit }
+export interface UnitManagementSnapshot { snapshotAt: string; canManage: boolean; eventLimit: number; units: ManagedUnit[]; events: UnitAuditEvent[] }
 export interface JobTitle { id: string; code: string; nameAr: string; nameEn: string; active: boolean }
 export interface Position { id: string; unitId: string; jobTitleId: string; code: string; titleAr: string; titleEn: string; active: boolean }
 
@@ -42,7 +46,7 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     if (!response.ok) throw new ApiError(response.status)
     return await response.json() as T
   }
-  async function write(path: string, method: 'POST' | 'PUT', names: OrganizationNames | {active: boolean} | {subject: string} | {suspended: boolean} | {userId: string; active: boolean} | {userId: string; profile: RoleProfileKey; active: boolean}, signal?: AbortSignal): Promise<void> {
+  async function write(path: string, method: 'POST' | 'PUT', names: UnitManagementInput | OrganizationNames | {active: boolean} | {subject: string} | {suspended: boolean} | {userId: string; active: boolean} | {userId: string; profile: RoleProfileKey; active: boolean}, signal?: AbortSignal): Promise<void> {
     const token = await getToken()
     if (!token.trim()) throw new ApiError(401)
     const response = await fetch(path, {
@@ -65,6 +69,9 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     return '/api/organizations/' + tenant + '/' + resource
   }
   return {
+    unitManagement: (tenant: string, signal?: AbortSignal) => read<UnitManagementSnapshot>('/api/organizations/'+organizationId(tenant)+'/unit-management',signal),
+    createUnit: (tenant: string, input: UnitManagementInput, signal?: AbortSignal) => write('/api/organizations/'+organizationId(tenant)+'/unit-management','POST',input,signal),
+    updateUnit: (tenant: string, id: string, input: UnitManagementInput, signal?: AbortSignal) => write('/api/organizations/'+organizationId(tenant)+'/unit-management/'+organizationId(id),'PUT',input,signal),
     governance: (tenant: string, memberId: string, memberOffset: number, eventOffset: number, signal?: AbortSignal) => {
       const query = new URLSearchParams({memberOffset:String(memberOffset),eventOffset:String(eventOffset)})
       if(memberId)query.set('memberId',organizationId(memberId))

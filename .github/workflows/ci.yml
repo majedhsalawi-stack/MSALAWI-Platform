@@ -42,7 +42,7 @@ jobs:
           import xml.etree.ElementTree as ET
           counters = ET.parse(sys.argv[1]).getroot().find(".//{*}Counters")
           assert counters is not None, "Missing architecture test counters"
-          assert int(counters.attrib["executed"]) >= 131, "Architecture test discovery incomplete"
+          assert int(counters.attrib["executed"]) >= 259, "Architecture test discovery incomplete"
           assert int(counters.attrib["failed"]) == 0, "Architecture tests failed"
           PY
 
@@ -180,7 +180,7 @@ jobs:
       - name: Start disposable PostgreSQL
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --wait postgres
       - name: Migrate and seed synthetic institutions and restricted login
-        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql deployment/database/runtime-organization-governance.sql
+        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql deployment/database/runtime-organization-governance.sql deployment/database/runtime-organization-unit-management.sql
       - name: Build and start local OIDC lab
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --build
       - name: Verify trusted TLS and real discovery metadata
@@ -320,6 +320,19 @@ jobs:
                OR has_table_privilege('msalawi_runtime','public.organization_staff_audit_events','SELECT')
                OR has_table_privilege('msalawi_runtime','public.organization_profile_audit_events','SELECT') THEN
               RAISE EXCEPTION 'Governance read privilege boundary invalid';
+            END IF;
+            IF (SELECT count(*) FROM public.organization_units WHERE tenant_id='22222222-2222-4222-8222-222222222222'
+                AND code IN ('PILOT-ADMIN','PILOT-SECTION') AND NOT active)<>2
+               OR NOT EXISTS(SELECT 1 FROM public.organization_units c JOIN public.organization_units p
+                ON c.tenant_id=p.tenant_id AND c.parent_id=p.id WHERE c.tenant_id='22222222-2222-4222-8222-222222222222'
+                AND c.code='PILOT-SECTION' AND c.revision=3 AND p.code='PILOT-ADMIN' AND p.revision=2)
+               OR (SELECT count(*) FROM public.organization_unit_audit_events e JOIN public.organization_units u
+                ON u.tenant_id=e.tenant_id AND u.id=e.unit_id WHERE u.code IN ('PILOT-ADMIN','PILOT-SECTION'))<>5
+               OR has_table_privilege('msalawi_runtime','public.organization_units','UPDATE')
+               OR has_table_privilege('msalawi_runtime','public.organization_units','INSERT')
+               OR has_table_privilege('msalawi_runtime','public.organization_unit_audit_events','SELECT')
+               OR has_table_privilege('msalawi_runtime','public.organization_unit_audit_events','INSERT') THEN
+              RAISE EXCEPTION 'Unit management persistence or privilege boundary invalid';
             END IF;
             IF EXISTS (SELECT 1 FROM public.organizations WHERE name_en='Denied member write') THEN
               RAISE EXCEPTION 'Denied member write persisted';

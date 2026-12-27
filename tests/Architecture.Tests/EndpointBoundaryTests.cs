@@ -52,136 +52,22 @@ public sealed class EndpointBoundaryTests
 
     private static readonly string[] UnguardedRoutes = ["GET /health", "POST /api/people"];
 
+    private static readonly string[] UnitManagementRoutes =
+    [
+        "GET /api/organizations/{tenantId:guid}/unit-management",
+        "POST /api/organizations/{tenantId:guid}/unit-management",
+        "PUT /api/organizations/{tenantId:guid}/unit-management/{unitId:guid}"
+    ];
+
+    public static IEnumerable<object[]> EndpointConfigurations()
+    {
+        for (var mask=0;mask<256;mask++)
+            yield return Enumerable.Range(0,8).Select(bit=>(object)((mask&(1<<bit))!=0)).ToArray();
+    }
+
     [Theory]
-    [InlineData(false, false, false, false, false, false, false)]
-    [InlineData(false, false, false, false, false, false, true)]
-    [InlineData(false, false, false, false, false, true, false)]
-    [InlineData(false, false, false, false, false, true, true)]
-    [InlineData(false, false, false, false, true, false, false)]
-    [InlineData(false, false, false, false, true, false, true)]
-    [InlineData(false, false, false, false, true, true, false)]
-    [InlineData(false, false, false, false, true, true, true)]
-    [InlineData(false, false, false, true, false, false, false)]
-    [InlineData(false, false, false, true, false, false, true)]
-    [InlineData(false, false, false, true, false, true, false)]
-    [InlineData(false, false, false, true, false, true, true)]
-    [InlineData(false, false, false, true, true, false, false)]
-    [InlineData(false, false, false, true, true, false, true)]
-    [InlineData(false, false, false, true, true, true, false)]
-    [InlineData(false, false, false, true, true, true, true)]
-    [InlineData(false, false, true, false, false, false, false)]
-    [InlineData(false, false, true, false, false, false, true)]
-    [InlineData(false, false, true, false, false, true, false)]
-    [InlineData(false, false, true, false, false, true, true)]
-    [InlineData(false, false, true, false, true, false, false)]
-    [InlineData(false, false, true, false, true, false, true)]
-    [InlineData(false, false, true, false, true, true, false)]
-    [InlineData(false, false, true, false, true, true, true)]
-    [InlineData(false, false, true, true, false, false, false)]
-    [InlineData(false, false, true, true, false, false, true)]
-    [InlineData(false, false, true, true, false, true, false)]
-    [InlineData(false, false, true, true, false, true, true)]
-    [InlineData(false, false, true, true, true, false, false)]
-    [InlineData(false, false, true, true, true, false, true)]
-    [InlineData(false, false, true, true, true, true, false)]
-    [InlineData(false, false, true, true, true, true, true)]
-    [InlineData(false, true, false, false, false, false, false)]
-    [InlineData(false, true, false, false, false, false, true)]
-    [InlineData(false, true, false, false, false, true, false)]
-    [InlineData(false, true, false, false, false, true, true)]
-    [InlineData(false, true, false, false, true, false, false)]
-    [InlineData(false, true, false, false, true, false, true)]
-    [InlineData(false, true, false, false, true, true, false)]
-    [InlineData(false, true, false, false, true, true, true)]
-    [InlineData(false, true, false, true, false, false, false)]
-    [InlineData(false, true, false, true, false, false, true)]
-    [InlineData(false, true, false, true, false, true, false)]
-    [InlineData(false, true, false, true, false, true, true)]
-    [InlineData(false, true, false, true, true, false, false)]
-    [InlineData(false, true, false, true, true, false, true)]
-    [InlineData(false, true, false, true, true, true, false)]
-    [InlineData(false, true, false, true, true, true, true)]
-    [InlineData(false, true, true, false, false, false, false)]
-    [InlineData(false, true, true, false, false, false, true)]
-    [InlineData(false, true, true, false, false, true, false)]
-    [InlineData(false, true, true, false, false, true, true)]
-    [InlineData(false, true, true, false, true, false, false)]
-    [InlineData(false, true, true, false, true, false, true)]
-    [InlineData(false, true, true, false, true, true, false)]
-    [InlineData(false, true, true, false, true, true, true)]
-    [InlineData(false, true, true, true, false, false, false)]
-    [InlineData(false, true, true, true, false, false, true)]
-    [InlineData(false, true, true, true, false, true, false)]
-    [InlineData(false, true, true, true, false, true, true)]
-    [InlineData(false, true, true, true, true, false, false)]
-    [InlineData(false, true, true, true, true, false, true)]
-    [InlineData(false, true, true, true, true, true, false)]
-    [InlineData(false, true, true, true, true, true, true)]
-    [InlineData(true, false, false, false, false, false, false)]
-    [InlineData(true, false, false, false, false, false, true)]
-    [InlineData(true, false, false, false, false, true, false)]
-    [InlineData(true, false, false, false, false, true, true)]
-    [InlineData(true, false, false, false, true, false, false)]
-    [InlineData(true, false, false, false, true, false, true)]
-    [InlineData(true, false, false, false, true, true, false)]
-    [InlineData(true, false, false, false, true, true, true)]
-    [InlineData(true, false, false, true, false, false, false)]
-    [InlineData(true, false, false, true, false, false, true)]
-    [InlineData(true, false, false, true, false, true, false)]
-    [InlineData(true, false, false, true, false, true, true)]
-    [InlineData(true, false, false, true, true, false, false)]
-    [InlineData(true, false, false, true, true, false, true)]
-    [InlineData(true, false, false, true, true, true, false)]
-    [InlineData(true, false, false, true, true, true, true)]
-    [InlineData(true, false, true, false, false, false, false)]
-    [InlineData(true, false, true, false, false, false, true)]
-    [InlineData(true, false, true, false, false, true, false)]
-    [InlineData(true, false, true, false, false, true, true)]
-    [InlineData(true, false, true, false, true, false, false)]
-    [InlineData(true, false, true, false, true, false, true)]
-    [InlineData(true, false, true, false, true, true, false)]
-    [InlineData(true, false, true, false, true, true, true)]
-    [InlineData(true, false, true, true, false, false, false)]
-    [InlineData(true, false, true, true, false, false, true)]
-    [InlineData(true, false, true, true, false, true, false)]
-    [InlineData(true, false, true, true, false, true, true)]
-    [InlineData(true, false, true, true, true, false, false)]
-    [InlineData(true, false, true, true, true, false, true)]
-    [InlineData(true, false, true, true, true, true, false)]
-    [InlineData(true, false, true, true, true, true, true)]
-    [InlineData(true, true, false, false, false, false, false)]
-    [InlineData(true, true, false, false, false, false, true)]
-    [InlineData(true, true, false, false, false, true, false)]
-    [InlineData(true, true, false, false, false, true, true)]
-    [InlineData(true, true, false, false, true, false, false)]
-    [InlineData(true, true, false, false, true, false, true)]
-    [InlineData(true, true, false, false, true, true, false)]
-    [InlineData(true, true, false, false, true, true, true)]
-    [InlineData(true, true, false, true, false, false, false)]
-    [InlineData(true, true, false, true, false, false, true)]
-    [InlineData(true, true, false, true, false, true, false)]
-    [InlineData(true, true, false, true, false, true, true)]
-    [InlineData(true, true, false, true, true, false, false)]
-    [InlineData(true, true, false, true, true, false, true)]
-    [InlineData(true, true, false, true, true, true, false)]
-    [InlineData(true, true, false, true, true, true, true)]
-    [InlineData(true, true, true, false, false, false, false)]
-    [InlineData(true, true, true, false, false, false, true)]
-    [InlineData(true, true, true, false, false, true, false)]
-    [InlineData(true, true, true, false, false, true, true)]
-    [InlineData(true, true, true, false, true, false, false)]
-    [InlineData(true, true, true, false, true, false, true)]
-    [InlineData(true, true, true, false, true, true, false)]
-    [InlineData(true, true, true, false, true, true, true)]
-    [InlineData(true, true, true, true, false, false, false)]
-    [InlineData(true, true, true, true, false, false, true)]
-    [InlineData(true, true, true, true, false, true, false)]
-    [InlineData(true, true, true, true, false, true, true)]
-    [InlineData(true, true, true, true, true, false, false)]
-    [InlineData(true, true, true, true, true, false, true)]
-    [InlineData(true, true, true, true, true, true, false)]
-    [InlineData(true, true, true, true, true, true, true)]
-    public async Task Registered_routes_and_authorization_match_fail_closed_configuration(bool auth, bool writes, bool userWrites, bool managerWrites, bool staffWrites, bool profileWrites, bool governanceRead)
+    [MemberData(nameof(EndpointConfigurations))]
+    public async Task Registered_routes_and_authorization_match_fail_closed_configuration(bool auth, bool writes, bool userWrites, bool managerWrites, bool staffWrites, bool profileWrites, bool governanceRead, bool unitManagement)
     {
         using var factory = new WebApplicationFactory<global::Program>().WithWebHostBuilder(builder =>
         {
@@ -197,6 +83,7 @@ public sealed class EndpointBoundaryTests
             builder.UseSetting("Organization:StaffWritesEnabled", staffWrites.ToString());
             builder.UseSetting("Organization:ProfileWritesEnabled", profileWrites.ToString());
             builder.UseSetting("Organization:GovernanceReadEnabled", governanceRead.ToString());
+            builder.UseSetting("Organization:UnitManagementEnabled", unitManagement.ToString());
         });
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -224,6 +111,7 @@ public sealed class EndpointBoundaryTests
         if (auth && staffWrites) expected = expected.Concat(StaffWriteRoutes);
         if (auth && profileWrites) expected = expected.Concat(ProfileWriteRoutes);
         if (auth && governanceRead) expected = expected.Concat(GovernanceReadRoutes);
+        if (auth && unitManagement) expected = expected.Concat(UnitManagementRoutes);
 
         // An added route or method must receive intentional security review.
         Assert.Equal(expected.OrderBy(key => key, StringComparer.Ordinal).ToArray(),
@@ -238,10 +126,10 @@ public sealed class EndpointBoundaryTests
         if (auth)
         {
             var placeholder = Guid.NewGuid().ToString();
-            foreach (var route in ReadRoutes.Concat(writes ? WriteRoutes : []).Concat(userWrites ? UserWriteRoutes : []).Concat(managerWrites ? ManagerWriteRoutes : []).Concat(staffWrites ? StaffWriteRoutes : []).Concat(profileWrites ? ProfileWriteRoutes : []).Concat(governanceRead ? GovernanceReadRoutes : []))
+            foreach (var route in ReadRoutes.Concat(writes ? WriteRoutes : []).Concat(userWrites ? UserWriteRoutes : []).Concat(managerWrites ? ManagerWriteRoutes : []).Concat(staffWrites ? StaffWriteRoutes : []).Concat(profileWrites ? ProfileWriteRoutes : []).Concat(governanceRead ? GovernanceReadRoutes : []).Concat(unitManagement ? UnitManagementRoutes : []))
             {
                 var parts = route.Split(' ', 2);
-                var path = parts[1].Replace("{tenantId:guid}", placeholder).Replace("{id:guid}", placeholder);
+                var path = parts[1].Replace("{tenantId:guid}", placeholder).Replace("{id:guid}", placeholder).Replace("{unitId:guid}", placeholder);
                 using var request = new HttpRequestMessage(new HttpMethod(parts[0]), path);
                 using var response = await client.SendAsync(request);
                 Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);

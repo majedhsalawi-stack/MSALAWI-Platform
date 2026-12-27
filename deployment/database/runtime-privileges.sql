@@ -32,4 +32,7 @@ REVOKE ALL ON FUNCTION public.set_organization_staff(text,text,uuid,uuid,boolean
 REVOKE ALL ON TABLE public.organization_profile_audit_events FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON FUNCTION public.set_organization_staff_profile(text,text,uuid,uuid,text,boolean,uuid) FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON FUNCTION public.read_organization_governance(text,text,uuid,uuid,integer,integer) FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON TABLE public.organization_unit_audit_events FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON FUNCTION public.read_organization_unit_management(text,text,uuid) FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON FUNCTION public.apply_organization_unit(text,text,uuid,uuid,integer,uuid,text,text,text,text,boolean,uuid) FROM PUBLIC, msalawi_runtime;
 COMMIT;

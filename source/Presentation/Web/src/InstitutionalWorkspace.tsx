@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { OrganizationStaff } from './OrganizationStaff'
 import { OrganizationRoleProfiles } from './OrganizationRoleProfiles'
+import { OrganizationUnitManager } from './OrganizationUnitManager'
 import { OrganizationGovernance } from './OrganizationGovernance'
 import { createInstitutionalClient } from './institutionalApi'
 import { useOrganizations, useDirectory } from './useInstitutionalData'
@@ -30,6 +31,7 @@ function Directory({client, tenant, resource, lang}: {client: Client; tenant: st
 export function InstitutionalWorkspace({client, lang}: {client: Client; lang: Language}) {
   const state = useOrganizations(client)
   const [selection, setSelection] = useState<{client: Client; id: string} | null>(null)
+  const [directoryRevision, setDirectoryRevision] = useState(0)
   const [resource, setResource] = useState<Resource>('units')
   const t = labels[lang]
   if (state.status !== 'ready') return <p role="status">{t[state.status]}</p>
@@ -43,7 +45,8 @@ export function InstitutionalWorkspace({client, lang}: {client: Client; lang: La
     </select></label>
     {tenant && <>
       <div className="directory-tabs">{resources.map(r => <button key={r} aria-pressed={r === resource} onClick={() => setResource(r)}>{t[r]}</button>)}</div>
-      <Directory client={client} tenant={tenant} resource={resource} lang={lang}/>
+      <Directory key={tenant+':'+directoryRevision} client={client} tenant={tenant} resource={resource} lang={lang}/>
+      <OrganizationUnitManager key={"units-"+tenant} client={client} tenant={tenant} lang={lang} onChanged={()=>setDirectoryRevision(v=>v+1)}/>
       <OrganizationStaff key={tenant} client={client} tenant={tenant} lang={lang}/>
       <OrganizationRoleProfiles key={"profiles-"+tenant} client={client} tenant={tenant} lang={lang}/>
       <OrganizationGovernance key={"governance-"+tenant} client={client} tenant={tenant} lang={lang}/>

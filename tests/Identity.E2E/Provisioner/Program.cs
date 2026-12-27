@@ -15,7 +15,7 @@ static string LabSecret(string name)
 
 var adminSecret = LabSecret("MSALAWI_E2E_DB_PASSWORD");
 var runtimeSecret = LabSecret("MSALAWI_E2E_RUNTIME_PASSWORD");
-if (args.Length != 7)
+if (args.Length != 8)
     throw new InvalidOperationException("Pass the baseline and opt-in runtime privilege scripts.");
 var connection = new NpgsqlConnectionStringBuilder
 {
@@ -32,7 +32,7 @@ await using (var db = new MsalawiDbContext(options, new UnresolvedTenantContext(
     if (db.Database.HasPendingModelChanges())
         throw new InvalidOperationException("Migration model changes are pending.");
     await db.Database.MigrateAsync();
-    if (!(await db.Database.GetAppliedMigrationsAsync()).Contains("20261227001500_InstitutionalGovernanceRead"))
+    if (!(await db.Database.GetAppliedMigrationsAsync()).Contains("20261227001600_OrganizationUnitManagement"))
         throw new InvalidOperationException("Expected institutional migrations are missing.");
 }
 await using var admin = new NpgsqlConnection(connection);
@@ -54,6 +54,7 @@ await Execute(await File.ReadAllTextAsync(args[3]));
 await Execute(await File.ReadAllTextAsync(args[4]));
 await Execute(await File.ReadAllTextAsync(args[5]));
 await Execute(await File.ReadAllTextAsync(args[6]));
+await Execute(await File.ReadAllTextAsync(args[7]));
 await Execute("""
     BEGIN;
     INSERT INTO organizations (id,name_ar,name_en) VALUES

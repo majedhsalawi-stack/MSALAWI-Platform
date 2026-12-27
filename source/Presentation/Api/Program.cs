@@ -40,6 +40,7 @@ if (authenticationEnabled)
     builder.Services.AddScoped<OrganizationRoleProfileWriter>();
     builder.Services.AddScoped<OrganizationGovernanceReader>();
     builder.Services.AddScoped<OrganizationUnitDirectory>();
+    builder.Services.AddScoped<OrganizationUnitManagement>();
     builder.Services.AddScoped<JobTitleDirectory>();
     builder.Services.AddScoped<PositionDirectory>();
 }
@@ -277,6 +278,35 @@ if (authenticationEnabled)
         }).RequireAuthorization();
     }
 
+    if (builder.Configuration.GetValue<bool>("Organization:UnitManagementEnabled"))
+    {
+        app.MapGet("/api/organizations/{tenantId:guid}/unit-management", async (
+            Guid tenantId,HttpContext http,IVerifiedIdentityContext identity,OrganizationUnitManagement manager,CancellationToken cancellationToken) =>
+        {
+            http.Response.Headers.CacheControl="no-store";
+            var verified=identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            if (tenantId==Guid.Empty) return Results.BadRequest();
+            try
+            {
+                var result=await manager.ReadAsync(verified,tenantId,cancellationToken);
+                return result is null ? Results.Forbid() : Results.Content(result,"application/json");
+            }
+            catch(PostgresException error) when(error.SqlState==PostgresErrorCodes.InsufficientPrivilege)
+            {
+                return Results.Forbid();
+            }
+        }).RequireAuthorization();
+        app.MapPost("/api/organizations/{tenantId:guid}/unit-management", (
+            Guid tenantId,UnitManagementInput input,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationUnitManagement manager,CancellationToken cancellationToken) =>
+            SaveUnit(tenantId,Guid.NewGuid(),input,true,http,identity,manager,cancellationToken)).RequireAuthorization();
+        app.MapPut("/api/organizations/{tenantId:guid}/unit-management/{unitId:guid}", (
+            Guid tenantId,Guid unitId,UnitManagementInput input,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationUnitManagement manager,CancellationToken cancellationToken) =>
+            SaveUnit(tenantId,unitId,input,false,http,identity,manager,cancellationToken)).RequireAuthorization();
+    }
+
     app.MapGet("/api/organizations", async (
         IVerifiedIdentityContext identity, OrganizationDirectory directory,
         CancellationToken cancellationToken) =>
@@ -348,6 +378,35 @@ app.MapPost("/api/people", () => Results.Problem(
     statusCode: StatusCodes.Status503ServiceUnavailable));
 
 app.Run();
+
+static async Task<IResult> SaveUnit(Guid tenant,Guid id,UnitManagementInput input,bool create,HttpContext http,
+    IVerifiedIdentityContext identity,OrganizationUnitManagement manager,CancellationToken cancellationToken)
+{
+    http.Response.Headers.CacheControl="no-store";
+    var verified=identity.GetIdentity();
+    if (verified is null) return Results.Unauthorized();
+    if (tenant==Guid.Empty || id==Guid.Empty || !input.HasValidFields()
+        || (create ? input.Revision is not null || input.Active==false : input.Revision is null or <1 || input.Active is null))
+        return Results.BadRequest();
+    if (create) input=input with { Active=true };
+    try
+    {
+        var result=await manager.ApplyAsync(verified,tenant,id,input,cancellationToken);
+        if (result is null) return Results.Forbid();
+        return create ? Results.Created($"/api/organizations/{tenant}/unit-management",new { id=result.Value }) : Results.NoContent();
+    }
+    catch(PostgresException error) when(error.SqlState is "42501" or "40001" or "23505" or "23514" or "23503" or "22023")
+    {
+        return error.SqlState switch
+        {
+            "42501" => Results.Forbid(),
+            "40001" => Results.Conflict(new { error="unit_revision_conflict" }),
+            "23505" => Results.Conflict(new { error="duplicate_unit_code" }),
+            "23514" or "23503" => Results.Conflict(new { error="unit_hierarchy_or_dependency" }),
+            _ => Results.BadRequest()
+        };
+    }
+}
 
 // Exposes the entry point to WebApplicationFactory without changing authentication.
 public partial class Program { }
