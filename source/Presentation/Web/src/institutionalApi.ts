@@ -3,6 +3,11 @@ export interface PlatformOrganization extends Organization { active: boolean }
 export interface PlatformCapabilities { canCreate: boolean; canUpdate: boolean; canSetStatus: boolean }
 export interface PlatformUser { id: string; subject: string; suspended: boolean; protected: boolean }
 export interface PlatformManagerState { userId: string|null; subject: string|null; occupied: boolean; canManage: boolean }
+export type RoleProfileKey = 'structure' | 'workforce'
+export interface OrganizationRoleProfile { key: RoleProfileKey; permissions: string[] }
+export interface OrganizationProfileAssignment { userId: string; subject: string; profile: RoleProfileKey; active: boolean; accountSuspended: boolean; membershipActive: boolean; canChange: boolean }
+export interface OrganizationProfileState { canManage: boolean; profiles: OrganizationRoleProfile[]; assignments: OrganizationProfileAssignment[] }
+
 export interface OrganizationStaffMember { userId: string; subject: string; active: boolean; accountSuspended: boolean; membershipActive: boolean; canChange: boolean }
 export interface OrganizationStaffState { canManage: boolean; members: OrganizationStaffMember[] }
 export interface PlatformUserCapabilities { canCreate: boolean; canSetStatus: boolean }
@@ -32,7 +37,7 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     if (!response.ok) throw new ApiError(response.status)
     return await response.json() as T
   }
-  async function write(path: string, method: 'POST' | 'PUT', names: OrganizationNames | {active: boolean} | {subject: string} | {suspended: boolean} | {userId: string; active: boolean}, signal?: AbortSignal): Promise<void> {
+  async function write(path: string, method: 'POST' | 'PUT', names: OrganizationNames | {active: boolean} | {subject: string} | {suspended: boolean} | {userId: string; active: boolean} | {userId: string; profile: RoleProfileKey; active: boolean}, signal?: AbortSignal): Promise<void> {
     const token = await getToken()
     if (!token.trim()) throw new ApiError(401)
     const response = await fetch(path, {
@@ -55,6 +60,9 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     return '/api/organizations/' + tenant + '/' + resource
   }
   return {
+    roleProfiles: (tenant: string, signal?: AbortSignal) => read<OrganizationProfileState>('/api/organizations/' + organizationId(tenant) + '/role-profiles', signal),
+    setRoleProfile: (tenant: string, userId: string, profile: RoleProfileKey, active: boolean, signal?: AbortSignal) =>
+      write('/api/organizations/' + organizationId(tenant) + '/role-profiles', 'PUT', {userId:organizationId(userId),profile,active}, signal),
     organizationStaff: (tenant: string, signal?: AbortSignal) => read<OrganizationStaffState>('/api/organizations/' + organizationId(tenant) + '/staff', signal),
     setOrganizationStaff: (tenant: string, userId: string, active: boolean, signal?: AbortSignal) =>
       write('/api/organizations/' + organizationId(tenant) + '/staff', 'PUT', {userId:organizationId(userId),active}, signal),

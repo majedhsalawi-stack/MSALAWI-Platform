@@ -42,7 +42,7 @@ jobs:
           import xml.etree.ElementTree as ET
           counters = ET.parse(sys.argv[1]).getroot().find(".//{*}Counters")
           assert counters is not None, "Missing architecture test counters"
-          assert int(counters.attrib["executed"]) >= 35, "Architecture test discovery incomplete"
+          assert int(counters.attrib["executed"]) >= 67, "Architecture test discovery incomplete"
           assert int(counters.attrib["failed"]) == 0, "Architecture tests failed"
           PY
 
@@ -180,7 +180,7 @@ jobs:
       - name: Start disposable PostgreSQL
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --wait postgres
       - name: Migrate and seed synthetic institutions and restricted login
-        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql
+        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql
       - name: Build and start local OIDC lab
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --build
       - name: Verify trusted TLS and real discovery metadata
@@ -293,6 +293,27 @@ jobs:
                     AND user_id='44444444-4444-4444-8444-444444444444' AND active)
                OR has_table_privilege('msalawi_runtime','public.organization_staff_audit_events','INSERT') THEN
               RAISE EXCEPTION 'Staff delegation journal or scope invalid';
+            END IF;
+            IF (SELECT count(*) FROM public.organization_profile_audit_events e JOIN public.user_accounts u ON u.id=e.actor_id
+                WHERE u.subject='99999999-9999-4999-8999-999999999999'
+                  AND e.target_id='44444444-4444-4444-8444-444444444444'
+                  AND e.tenant_id='22222222-2222-4222-8222-222222222222'
+                  AND e.profile='structure' AND NOT e.membership_created
+                  AND ((e.old_active IS NULL AND e.new_active) OR (e.old_active AND NOT e.new_active))) <> 2
+               OR (SELECT count(*) FROM public.organization_profile_audit_events e JOIN public.user_accounts u ON u.id=e.actor_id
+                WHERE u.subject='99999999-9999-4999-8999-999999999999'
+                  AND e.target_id='44444444-4444-4444-8444-444444444444'
+                  AND e.tenant_id='22222222-2222-4222-8222-222222222222'
+                  AND e.profile='workforce' AND NOT e.membership_created
+                  AND ((e.old_active IS NULL AND e.new_active) OR (e.old_active AND NOT e.new_active))) <> 2
+               OR (SELECT count(*) FROM public.role_permissions WHERE tenant_id='22222222-2222-4222-8222-222222222222'
+                    AND role_id='a0140000-0000-4000-8000-000000000014') <> 2
+               OR (SELECT count(*) FROM public.role_permissions WHERE tenant_id='22222222-2222-4222-8222-222222222222'
+                    AND role_id='b0140000-0000-4000-8000-000000000014') <> 3
+               OR EXISTS(SELECT 1 FROM public.role_assignments WHERE tenant_id='22222222-2222-4222-8222-222222222222'
+                    AND role_id IN ('a0140000-0000-4000-8000-000000000014','b0140000-0000-4000-8000-000000000014') AND active)
+               OR has_table_privilege('msalawi_runtime','public.organization_profile_audit_events','INSERT') THEN
+              RAISE EXCEPTION 'Specialized profile journal or permission scope invalid';
             END IF;
             IF EXISTS (SELECT 1 FROM public.organizations WHERE name_en='Denied member write') THEN
               RAISE EXCEPTION 'Denied member write persisted';

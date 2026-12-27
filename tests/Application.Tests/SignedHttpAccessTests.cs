@@ -244,6 +244,7 @@ public sealed partial class PostgresPersistenceTests
                 builder.UseSetting("Platform:UserWritesEnabled", "true");
                 builder.UseSetting("Platform:ManagerWritesEnabled", "true");
                 builder.UseSetting("Organization:StaffWritesEnabled", "true");
+                builder.UseSetting("Organization:ProfileWritesEnabled", "true");
             });
             using var writeClient = writable.CreateClient(new WebApplicationFactoryClientOptions
             {
@@ -544,6 +545,146 @@ public sealed partial class PostgresPersistenceTests
             {
                 await Execute("DROP TRIGGER test_http_staff_audit_failure ON organization_staff_audit_events; DROP FUNCTION test_http_reject_staff_audit();");
             }
+            // Specialized profiles: the explicit catalog grants only the selected read capabilities.
+            var profilePath=$"/api/organizations/{tenantB.Value}/role-profiles";
+            var profilePathA=$"/api/organizations/{tenantA.Value}/role-profiles";
+            var profileId=Guid.NewGuid();
+            var profileToken=Token(profileId.ToString());
+            await Execute($"INSERT INTO user_accounts(id,issuer,subject) VALUES ('{profileId}',@issuer,'{profileId}'); INSERT INTO organization_memberships(tenant_id,user_id) VALUES (@a,'{profileId}'); INSERT INTO role_assignments(tenant_id,user_id,role_id) VALUES (@a,'{profileId}',@r)");
+            using (var disabledProfile=new HttpRequestMessage(HttpMethod.Put,profilePath))
+            {
+                disabledProfile.Headers.Authorization=new AuthenticationHeaderValue("Bearer",targetToken);
+                disabledProfile.Content=JsonContent.Create(new {userId=profileId,profile="structure",active=true});
+                using var response=await client.SendAsync(disabledProfile);
+                Assert.Contains(response.StatusCode,new[]{HttpStatusCode.NotFound,HttpStatusCode.MethodNotAllowed});
+            }
+            using (var profileView=await UserRequest(HttpMethod.Get,profilePath,targetToken))
+            {
+                Assert.Equal(HttpStatusCode.OK,profileView.StatusCode);
+                using var json=JsonDocument.Parse(await profileView.Content.ReadAsStringAsync());
+                Assert.False(json.RootElement.GetProperty("canManage").GetBoolean());
+                Assert.Empty(json.RootElement.GetProperty("assignments").EnumerateArray());
+                var catalog=json.RootElement.GetProperty("profiles").EnumerateArray().ToArray();
+                Assert.Collection(catalog,
+                    row=>{
+                        Assert.Equal("structure",row.GetProperty("key").GetString());
+                        Assert.Collection(row.GetProperty("permissions").EnumerateArray(),
+                            x=>Assert.Equal("organization.read",x.GetString()),
+                            x=>Assert.Equal("organization.units.read",x.GetString()));
+                    },
+                    row=>{
+                        Assert.Equal("workforce",row.GetProperty("key").GetString());
+                        Assert.Collection(row.GetProperty("permissions").EnumerateArray(),
+                            x=>Assert.Equal("organization.read",x.GetString()),
+                            x=>Assert.Equal("organization.job_titles.read",x.GetString()),
+                            x=>Assert.Equal("organization.positions.read",x.GetString()));
+                    });
+            }
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="structure",active=true});
+            var profileScript=await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"runtime-organization-profiles.sql"));
+            await Execute(profileScript.Replace("msalawi_runtime",runtimeRole,StringComparison.Ordinal));
+            await UserExpect(HttpStatusCode.Unauthorized,HttpMethod.Get,profilePath,null);
+            await UserExpect(HttpStatusCode.Unauthorized,HttpMethod.Put,profilePath,null,new {userId=profileId,profile="structure",active=true});
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,profilePath,profileToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,profilePathA,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,profilePathA,targetToken,new {userId=profileId,profile="structure",active=true});
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,profilePath,valid,new {userId=profileId,profile="structure",active=true});
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="platform.owner",active=true});
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,active=true});
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,profilePath,targetToken,new {userId=target,profile="structure",active=true});
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,profilePath,targetToken,new {userId=user,profile="structure",active=true});
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,profilePath,targetToken,new {userId=wrongIssuerStaff,profile="structure",active=true});
+            await Execute($"UPDATE user_accounts SET suspended=true WHERE id='{profileId}'");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="structure",active=true});
+            await Execute($"UPDATE user_accounts SET suspended=false WHERE id='{profileId}'");
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="structure",active=true});
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="structure",active=true});
+            await Expect(HttpStatusCode.NoContent,accessB,profileToken);
+            await Expect(HttpStatusCode.OK,$"/api/organizations/{tenantB.Value}/units",profileToken);
+            await Expect(HttpStatusCode.Forbidden,$"/api/organizations/{tenantB.Value}/job-titles",profileToken);
+            await Expect(HttpStatusCode.Forbidden,$"/api/organizations/{tenantB.Value}/positions",profileToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,profilePath,profileToken,new {userId=secondCandidate,profile="workforce",active=true});
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="workforce",active=true});
+            await Expect(HttpStatusCode.OK,$"/api/organizations/{tenantB.Value}/job-titles",profileToken);
+            await Expect(HttpStatusCode.OK,$"/api/organizations/{tenantB.Value}/positions",profileToken);
+            using (var profileView=await UserRequest(HttpMethod.Get,profilePath,targetToken))
+            {
+                Assert.Equal(HttpStatusCode.OK,profileView.StatusCode);
+                using var json=JsonDocument.Parse(await profileView.Content.ReadAsStringAsync());
+                Assert.True(json.RootElement.GetProperty("canManage").GetBoolean());
+                var assignments=json.RootElement.GetProperty("assignments").EnumerateArray().ToArray();
+                Assert.Collection(assignments,
+                    row=>{Assert.Equal("structure",row.GetProperty("profile").GetString());Assert.Equal(profileId,row.GetProperty("userId").GetGuid());Assert.True(row.GetProperty("active").GetBoolean());},
+                    row=>{Assert.Equal("workforce",row.GetProperty("profile").GetString());Assert.Equal(profileId,row.GetProperty("userId").GetGuid());Assert.True(row.GetProperty("active").GetBoolean());});
+            }
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="structure",active=false});
+            await Expect(HttpStatusCode.Forbidden,$"/api/organizations/{tenantB.Value}/units",profileToken);
+            await Expect(HttpStatusCode.OK,$"/api/organizations/{tenantB.Value}/job-titles",profileToken);
+            await Expect(HttpStatusCode.OK,$"/api/organizations/{tenantB.Value}/positions",profileToken);
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="workforce",active=false});
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="workforce",active=false});
+            await Expect(HttpStatusCode.Forbidden,accessB,profileToken);
+            await Expect(HttpStatusCode.NoContent,accessA,profileToken);
+            // Refuse reactivation of an independently disabled membership and an inactive institution.
+            await Execute($"UPDATE organization_memberships SET active=false WHERE tenant_id=@b AND user_id='{profileId}'");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="workforce",active=true});
+            await Execute($"UPDATE organization_memberships SET active=true WHERE tenant_id=@b AND user_id='{profileId}'");
+            await Execute("UPDATE organizations SET active=false WHERE id=@b");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,profilePath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="workforce",active=true});
+            await Execute("UPDATE organizations SET active=true WHERE id=@b");
+            // Misconfigured reserved profile is rejected rather than propagating extra permissions.
+            await Execute("INSERT INTO role_permissions(tenant_id,role_id,permission) VALUES (@b,'a0140000-0000-4000-8000-000000000014','organization.positions.read')");
+            await using (var restrictedProfileSource=NpgsqlDataSource.Create(runtimeConnection))
+            {
+                var profileWriter=new OrganizationRoleProfileWriter(restrictedProfileSource);
+                var profileActor=new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject);
+                Assert.Equal("55000",(await Assert.ThrowsAsync<PostgresException>(()=>
+                    profileWriter.SetAsync(profileActor,tenantB.Value,profileId,"structure",true,default))).SqlState);
+            }
+            await Execute("DELETE FROM role_permissions WHERE tenant_id=@b AND role_id='a0140000-0000-4000-8000-000000000014' AND permission='organization.positions.read'");
+            await Expect(HttpStatusCode.Forbidden,accessB,profileToken);
+            await using(var profileJournal=new NpgsqlCommand("""
+                SELECT profile,old_active,new_active,membership_created FROM public.organization_profile_audit_events
+                WHERE tenant_id=@tenant AND actor_id=@actor AND target_id=@target ORDER BY occurred_at
+                """,admin))
+            {
+                profileJournal.Parameters.AddWithValue("tenant",tenantB.Value);
+                profileJournal.Parameters.AddWithValue("actor",target);
+                profileJournal.Parameters.AddWithValue("target",profileId);
+                await using var reader=await profileJournal.ExecuteReaderAsync();
+                for(var i=0;i<4;i++)
+                {
+                    Assert.True(await reader.ReadAsync());
+                    Assert.Equal(i%2==0?"structure":"workforce",reader.GetString(0));
+                    if(i<2)Assert.True(reader.IsDBNull(1));else Assert.True(reader.GetBoolean(1));
+                    Assert.Equal(i<2,reader.GetBoolean(2));
+                    Assert.Equal(i==0,reader.GetBoolean(3));
+                }
+                Assert.False(await reader.ReadAsync());
+            }
+            await Execute("""
+                CREATE FUNCTION test_http_reject_profile_audit() RETURNS trigger LANGUAGE plpgsql AS $profile_audit$
+                BEGIN RAISE EXCEPTION 'Injected profile audit failure' USING ERRCODE='55000'; END;
+                $profile_audit$;
+                CREATE TRIGGER test_http_profile_audit_failure BEFORE INSERT ON organization_profile_audit_events
+                    FOR EACH ROW EXECUTE FUNCTION test_http_reject_profile_audit();
+                """);
+            try
+            {
+                await using var profileSource=NpgsqlDataSource.Create(runtimeConnection);
+                var profileWriter=new OrganizationRoleProfileWriter(profileSource);
+                var profileActor=new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject);
+                Assert.Equal("55000",(await Assert.ThrowsAsync<PostgresException>(()=>
+                    profileWriter.SetAsync(profileActor,tenantB.Value,secondCandidate,"workforce",true,default))).SqlState);
+                await using var check=new NpgsqlCommand("SELECT count(*) FROM public.organization_memberships WHERE tenant_id=@tenant AND user_id=@target",admin);
+                check.Parameters.AddWithValue("tenant",tenantB.Value);check.Parameters.AddWithValue("target",secondCandidate);
+                Assert.Equal(0L,(long)(await check.ExecuteScalarAsync())!);
+            }
+            finally
+            {
+                await Execute("DROP TRIGGER test_http_profile_audit_failure ON organization_profile_audit_events; DROP FUNCTION test_http_reject_profile_audit();");
+            }
             // Revocation remains available even when the organization is inactive.
             await Execute("UPDATE organizations SET active=false WHERE id=@b");
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,managerPath,valid,new { userId=target,active=false });
@@ -553,6 +694,8 @@ public sealed partial class PostgresPersistenceTests
             await Expect(HttpStatusCode.NoContent,accessA,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,staffPath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=true });
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,profilePath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="structure",active=true});
             await using(var journal=new NpgsqlCommand("""
                 SELECT old_active,new_active,membership_created FROM public.platform_manager_audit_events
                 WHERE tenant_id=@tenant AND actor_id=@actor AND target_id=@target ORDER BY occurred_at
@@ -704,6 +847,7 @@ public sealed partial class PostgresPersistenceTests
                 "UPDATE public.organization_memberships SET active=true WHERE false",
                 "DELETE FROM public.platform_manager_audit_events WHERE false",
                 "DELETE FROM public.organization_staff_audit_events WHERE false",
+                "DELETE FROM public.organization_profile_audit_events WHERE false",
                 "DELETE FROM public.platform_user_audit_events WHERE false",
                 "DELETE FROM public.organizations WHERE false",
                 "INSERT INTO public.platform_audit_events (id,actor_id,organization_id,action) SELECT gen_random_uuid(),id,id,'platform.organization.created' FROM public.user_accounts WHERE false",
@@ -854,6 +998,10 @@ public sealed partial class PostgresPersistenceTests
             var userWriter = new PlatformUserWriter(source);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
                 userWriter.SetStatusAsync(actor,target,true,default))).SqlState);
+            var profileWriterAfterReset=new OrganizationRoleProfileWriter(source);
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
+                profileWriterAfterReset.SetAsync(new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject),
+                    tenantB.Value,profileId,"structure",true,default))).SqlState);
             var staffWriterAfterReset=new OrganizationStaffWriter(source);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
                 staffWriterAfterReset.SetAsync(new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject),

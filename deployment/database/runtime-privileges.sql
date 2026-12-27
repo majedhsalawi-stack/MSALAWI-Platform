@@ -29,4 +29,6 @@ REVOKE ALL ON TABLE public.platform_manager_audit_events FROM PUBLIC, msalawi_ru
 REVOKE ALL ON FUNCTION public.set_platform_organization_manager(text,text,uuid,uuid,boolean,uuid) FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON TABLE public.organization_staff_audit_events FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON FUNCTION public.set_organization_staff(text,text,uuid,uuid,boolean,uuid) FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON TABLE public.organization_profile_audit_events FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON FUNCTION public.set_organization_staff_profile(text,text,uuid,uuid,text,boolean,uuid) FROM PUBLIC, msalawi_runtime;
 COMMIT;

@@ -36,6 +36,8 @@ if (authenticationEnabled)
     builder.Services.AddScoped<PlatformManagerWriter>();
     builder.Services.AddScoped<OrganizationStaffDirectory>();
     builder.Services.AddScoped<OrganizationStaffWriter>();
+    builder.Services.AddScoped<OrganizationRoleProfileDirectory>();
+    builder.Services.AddScoped<OrganizationRoleProfileWriter>();
     builder.Services.AddScoped<OrganizationUnitDirectory>();
     builder.Services.AddScoped<JobTitleDirectory>();
     builder.Services.AddScoped<PositionDirectory>();
@@ -215,6 +217,40 @@ if (authenticationEnabled)
         }).RequireAuthorization();
     }
 
+    var profileWritesEnabled = builder.Configuration.GetValue<bool>("Organization:ProfileWritesEnabled");
+    app.MapGet("/api/organizations/{tenantId:guid}/role-profiles", async (
+        Guid tenantId, IVerifiedIdentityContext identity, OrganizationRoleProfileDirectory directory, CancellationToken cancellationToken) =>
+    {
+        var verified=identity.GetIdentity();
+        if (verified is null) return Results.Unauthorized();
+        if (tenantId==Guid.Empty) return Results.BadRequest();
+        var state=await directory.ListAsync(verified,tenantId,profileWritesEnabled,cancellationToken);
+        return state is null ? Results.Forbid() : Results.Ok(state);
+    }).RequireAuthorization();
+
+    if (profileWritesEnabled)
+    {
+        app.MapPut("/api/organizations/{tenantId:guid}/role-profiles", async (
+            Guid tenantId, StaffProfileAssignment assignment, IVerifiedIdentityContext identity,
+            OrganizationRoleProfileWriter writer, CancellationToken cancellationToken) =>
+        {
+            var verified=identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            if (tenantId==Guid.Empty || assignment.UserId is null || assignment.UserId==Guid.Empty ||
+                assignment.Active is null || !OrganizationRoleProfileDirectory.ValidProfile(assignment.Profile))
+                return Results.BadRequest();
+            try
+            {
+                return await writer.SetAsync(verified,tenantId,assignment.UserId.Value,assignment.Profile!,
+                    assignment.Active.Value,cancellationToken) ? Results.NoContent() : Results.Forbid();
+            }
+            catch (PostgresException error) when (error.SqlState==PostgresErrorCodes.InsufficientPrivilege)
+            {
+                return Results.Forbid();
+            }
+        }).RequireAuthorization();
+    }
+
     app.MapGet("/api/organizations", async (
         IVerifiedIdentityContext identity, OrganizationDirectory directory,
         CancellationToken cancellationToken) =>
@@ -304,3 +340,5 @@ internal sealed record UserStatus(bool? Suspended);
 internal sealed record ManagerAssignment(Guid? UserId, bool? Active);
 
 internal sealed record StaffAssignment(Guid? UserId, bool? Active);
+
+internal sealed record StaffProfileAssignment(Guid? UserId, string? Profile, bool? Active);

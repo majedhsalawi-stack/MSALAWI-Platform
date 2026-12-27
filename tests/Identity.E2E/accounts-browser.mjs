@@ -208,6 +208,58 @@ try {
         assert.equal(revokedStaff.status(),200)
         assert.deepEqual((await revokedStaff.json()).members.map(row=>[row.userId,row.active]),[[memberId,false]])
         console.log('Staff: actual manager UI grant and revocation, tenant isolation, protected owner and original membership verified.')
+        checkpoint('role permission matrix: two fixed profiles and independent live access')
+        const profilePath=portal+'/api/organizations/'+b+'/role-profiles'
+        const profilePanel=managing.page.getByRole('region',{name:'Role permission matrix',exact:true})
+        await profilePanel.getByRole('columnheader',{name:'Structure reader',exact:true}).waitFor({state:'visible',timeout:15000})
+        await profilePanel.getByRole('columnheader',{name:'Job directory reader',exact:true}).waitFor({state:'visible',timeout:15000})
+        const profileState=await managing.page.request.get(profilePath,{headers:managerHeaders})
+        assert.equal(profileState.status(),200)
+        assert.deepEqual((await profileState.json()).profiles,[
+          {key:'structure',permissions:['organization.read','organization.units.read']},
+          {key:'workforce',permissions:['organization.read','organization.job_titles.read','organization.positions.read']}
+        ])
+        assert.equal((await managing.page.request.put(profilePath,{headers:managerHeaders,data:{userId:memberId,profile:'platform.owner',active:true}})).status(),400)
+        assert.equal((await managing.page.request.put(profilePath,{headers:managerHeaders,data:{userId:ownerId,profile:'structure',active:true}})).status(),403)
+        assert.equal((await managing.page.request.get(portal+'/api/organizations/'+a+'/role-profiles',{headers:managerHeaders})).status(),403)
+        const bTitles=portal+'/api/organizations/'+b+'/job-titles'
+        const bPositions=portal+'/api/organizations/'+b+'/positions'
+        async function grantProfile(profile) {
+          await profilePanel.getByTestId('profile-candidate').fill(approvedAccountId)
+          await profilePanel.getByTestId('profile-choice').selectOption(profile)
+          await profilePanel.getByRole('button',{name:'Grant specialized role',exact:true}).click()
+          await profilePanel.getByRole('button',{name:'Confirm',exact:true}).click({timeout:10000,noWaitAfter:true})
+          await profilePanel.getByRole('status').filter({hasText:'Specialized role updated'}).waitFor({state:'visible',timeout:15000})
+          await profilePanel.getByTestId('profile-row-'+profile+'-'+memberId).getByRole('cell',{name:'Assigned',exact:true}).waitFor({state:'visible',timeout:15000})
+        }
+        async function revokeProfile(profile) {
+          const row=profilePanel.getByTestId('profile-row-'+profile+'-'+memberId)
+          await row.getByRole('button',{name:'Revoke specialized role',exact:true}).click()
+          await profilePanel.getByRole('button',{name:'Confirm',exact:true}).click({timeout:10000,noWaitAfter:true})
+          await profilePanel.getByRole('status').filter({hasText:'Specialized role updated'}).waitFor({state:'visible',timeout:15000})
+          await row.getByRole('cell',{name:'Revoked',exact:true}).waitFor({state:'visible',timeout:15000})
+        }
+        await grantProfile('structure')
+        assert.equal((await member.page.request.get(bUnits,{headers:memberHeaders})).status(),200)
+        assert.equal((await member.page.request.get(bTitles,{headers:memberHeaders})).status(),403)
+        assert.equal((await member.page.request.get(bPositions,{headers:memberHeaders})).status(),403)
+        await grantProfile('workforce')
+        assert.equal((await member.page.request.get(bTitles,{headers:memberHeaders})).status(),200)
+        assert.equal((await member.page.request.get(bPositions,{headers:memberHeaders})).status(),200)
+        assert.equal((await member.page.request.get(profilePath,{headers:memberHeaders})).status(),403)
+        checkpoint('role permission matrix: revoke structure without affecting job directory')
+        await revokeProfile('structure')
+        assert.equal((await member.page.request.get(bUnits,{headers:memberHeaders})).status(),403)
+        assert.equal((await member.page.request.get(bTitles,{headers:memberHeaders})).status(),200)
+        assert.equal((await member.page.request.get(bPositions,{headers:memberHeaders})).status(),200)
+        await revokeProfile('workforce')
+        assert.equal((await member.page.request.get(bTitles,{headers:memberHeaders})).status(),403)
+        assert.equal((await member.page.request.get(bPositions,{headers:memberHeaders})).status(),403)
+        assert.equal((await member.page.request.get(portal+'/api/organizations/'+a+'/units',{headers:memberHeaders})).status(),200)
+        const finalProfiles=await managing.page.request.get(profilePath,{headers:managerHeaders})
+        assert.equal(finalProfiles.status(),200)
+        assert.deepEqual((await finalProfiles.json()).assignments.map(row=>[row.profile,row.active]),[['structure',false],['workforce',false]])
+        console.log('Profiles: actual UI grants and independent revocations, least privilege, original membership and protected owner verified.')
       } finally { await staffContext.close() }
       checkpoint('manager assignment: revoke and deny the same bearer ticket')
       await panel.getByRole('button',{name:'Revoke assignment',exact:true}).click({timeout:10000})
@@ -219,6 +271,8 @@ try {
       assert.equal((await fresh.page.request.get(bUnits,{headers:freshHeaders,timeout:10000})).status(),403)
       assert.equal((await fresh.page.request.get(portal+'/api/organizations/'+b+'/staff',{headers:freshHeaders})).status(),403)
       assert.equal((await fresh.page.request.put(portal+'/api/organizations/'+b+'/staff',{headers:freshHeaders,data:{userId:memberId,active:true}})).status(),403)
+      assert.equal((await fresh.page.request.get(portal+'/api/organizations/'+b+'/role-profiles',{headers:freshHeaders})).status(),403)
+      assert.equal((await fresh.page.request.put(portal+'/api/organizations/'+b+'/role-profiles',{headers:freshHeaders,data:{userId:memberId,profile:'structure',active:true}})).status(),403)
       console.log('Manager: real UI appointment and revocation, single-tenant scope and existing-token denial verified.')
       await logout(fresh.page)
     } finally { await newContext.close() }

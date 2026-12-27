@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { OrganizationStaff } from './OrganizationStaff'
+import { OrganizationRoleProfiles } from './OrganizationRoleProfiles'
 import { createInstitutionalClient } from './institutionalApi'
 import { useOrganizations, useDirectory } from './useInstitutionalData'
 
@@ -43,6 +44,7 @@ export function InstitutionalWorkspace({client, lang}: {client: Client; lang: La
       <div className="directory-tabs">{resources.map(r => <button key={r} aria-pressed={r === resource} onClick={() => setResource(r)}>{t[r]}</button>)}</div>
       <Directory client={client} tenant={tenant} resource={resource} lang={lang}/>
       <OrganizationStaff key={tenant} client={client} tenant={tenant} lang={lang}/>
+      <OrganizationRoleProfiles key={"profiles-"+tenant} client={client} tenant={tenant} lang={lang}/>
     </>}
   </section>
 }

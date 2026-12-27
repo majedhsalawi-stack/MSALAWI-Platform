@@ -20,6 +20,7 @@ public sealed class EndpointBoundaryTests
         "GET /api/platform/organizations/{id:guid}/manager",
         "GET /api/organizations",
         "GET /api/organizations/{tenantId:guid}/staff",
+        "GET /api/organizations/{tenantId:guid}/role-profiles",
         "GET /api/organizations/{tenantId:guid}/units",
         "GET /api/organizations/{tenantId:guid}/job-titles",
         "GET /api/organizations/{tenantId:guid}/positions",
@@ -45,42 +46,76 @@ public sealed class EndpointBoundaryTests
 
     private static readonly string[] StaffWriteRoutes = ["PUT /api/organizations/{tenantId:guid}/staff"];
 
+    private static readonly string[] ProfileWriteRoutes = ["PUT /api/organizations/{tenantId:guid}/role-profiles"];
+
     private static readonly string[] UnguardedRoutes = ["GET /health", "POST /api/people"];
 
     [Theory]
-    [InlineData(false, false, false, false, false)]
-    [InlineData(false, false, false, false, true)]
-    [InlineData(false, false, false, true, false)]
-    [InlineData(false, false, false, true, true)]
-    [InlineData(false, false, true, false, false)]
-    [InlineData(false, false, true, false, true)]
-    [InlineData(false, false, true, true, false)]
-    [InlineData(false, false, true, true, true)]
-    [InlineData(false, true, false, false, false)]
-    [InlineData(false, true, false, false, true)]
-    [InlineData(false, true, false, true, false)]
-    [InlineData(false, true, false, true, true)]
-    [InlineData(false, true, true, false, false)]
-    [InlineData(false, true, true, false, true)]
-    [InlineData(false, true, true, true, false)]
-    [InlineData(false, true, true, true, true)]
-    [InlineData(true, false, false, false, false)]
-    [InlineData(true, false, false, false, true)]
-    [InlineData(true, false, false, true, false)]
-    [InlineData(true, false, false, true, true)]
-    [InlineData(true, false, true, false, false)]
-    [InlineData(true, false, true, false, true)]
-    [InlineData(true, false, true, true, false)]
-    [InlineData(true, false, true, true, true)]
-    [InlineData(true, true, false, false, false)]
-    [InlineData(true, true, false, false, true)]
-    [InlineData(true, true, false, true, false)]
-    [InlineData(true, true, false, true, true)]
-    [InlineData(true, true, true, false, false)]
-    [InlineData(true, true, true, false, true)]
-    [InlineData(true, true, true, true, false)]
-    [InlineData(true, true, true, true, true)]
-    public async Task Registered_routes_and_authorization_match_fail_closed_configuration(bool auth, bool writes, bool userWrites, bool managerWrites, bool staffWrites)
+    [InlineData(false, false, false, false, false, false)]
+    [InlineData(false, false, false, false, false, true)]
+    [InlineData(false, false, false, false, true, false)]
+    [InlineData(false, false, false, false, true, true)]
+    [InlineData(false, false, false, true, false, false)]
+    [InlineData(false, false, false, true, false, true)]
+    [InlineData(false, false, false, true, true, false)]
+    [InlineData(false, false, false, true, true, true)]
+    [InlineData(false, false, true, false, false, false)]
+    [InlineData(false, false, true, false, false, true)]
+    [InlineData(false, false, true, false, true, false)]
+    [InlineData(false, false, true, false, true, true)]
+    [InlineData(false, false, true, true, false, false)]
+    [InlineData(false, false, true, true, false, true)]
+    [InlineData(false, false, true, true, true, false)]
+    [InlineData(false, false, true, true, true, true)]
+    [InlineData(false, true, false, false, false, false)]
+    [InlineData(false, true, false, false, false, true)]
+    [InlineData(false, true, false, false, true, false)]
+    [InlineData(false, true, false, false, true, true)]
+    [InlineData(false, true, false, true, false, false)]
+    [InlineData(false, true, false, true, false, true)]
+    [InlineData(false, true, false, true, true, false)]
+    [InlineData(false, true, false, true, true, true)]
+    [InlineData(false, true, true, false, false, false)]
+    [InlineData(false, true, true, false, false, true)]
+    [InlineData(false, true, true, false, true, false)]
+    [InlineData(false, true, true, false, true, true)]
+    [InlineData(false, true, true, true, false, false)]
+    [InlineData(false, true, true, true, false, true)]
+    [InlineData(false, true, true, true, true, false)]
+    [InlineData(false, true, true, true, true, true)]
+    [InlineData(true, false, false, false, false, false)]
+    [InlineData(true, false, false, false, false, true)]
+    [InlineData(true, false, false, false, true, false)]
+    [InlineData(true, false, false, false, true, true)]
+    [InlineData(true, false, false, true, false, false)]
+    [InlineData(true, false, false, true, false, true)]
+    [InlineData(true, false, false, true, true, false)]
+    [InlineData(true, false, false, true, true, true)]
+    [InlineData(true, false, true, false, false, false)]
+    [InlineData(true, false, true, false, false, true)]
+    [InlineData(true, false, true, false, true, false)]
+    [InlineData(true, false, true, false, true, true)]
+    [InlineData(true, false, true, true, false, false)]
+    [InlineData(true, false, true, true, false, true)]
+    [InlineData(true, false, true, true, true, false)]
+    [InlineData(true, false, true, true, true, true)]
+    [InlineData(true, true, false, false, false, false)]
+    [InlineData(true, true, false, false, false, true)]
+    [InlineData(true, true, false, false, true, false)]
+    [InlineData(true, true, false, false, true, true)]
+    [InlineData(true, true, false, true, false, false)]
+    [InlineData(true, true, false, true, false, true)]
+    [InlineData(true, true, false, true, true, false)]
+    [InlineData(true, true, false, true, true, true)]
+    [InlineData(true, true, true, false, false, false)]
+    [InlineData(true, true, true, false, false, true)]
+    [InlineData(true, true, true, false, true, false)]
+    [InlineData(true, true, true, false, true, true)]
+    [InlineData(true, true, true, true, false, false)]
+    [InlineData(true, true, true, true, false, true)]
+    [InlineData(true, true, true, true, true, false)]
+    [InlineData(true, true, true, true, true, true)]
+    public async Task Registered_routes_and_authorization_match_fail_closed_configuration(bool auth, bool writes, bool userWrites, bool managerWrites, bool staffWrites, bool profileWrites)
     {
         using var factory = new WebApplicationFactory<global::Program>().WithWebHostBuilder(builder =>
         {
@@ -94,6 +129,7 @@ public sealed class EndpointBoundaryTests
             builder.UseSetting("Platform:UserWritesEnabled", userWrites.ToString());
             builder.UseSetting("Platform:ManagerWritesEnabled", managerWrites.ToString());
             builder.UseSetting("Organization:StaffWritesEnabled", staffWrites.ToString());
+            builder.UseSetting("Organization:ProfileWritesEnabled", profileWrites.ToString());
         });
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -119,6 +155,7 @@ public sealed class EndpointBoundaryTests
         if (auth && userWrites) expected = expected.Concat(UserWriteRoutes);
         if (auth && managerWrites) expected = expected.Concat(ManagerWriteRoutes);
         if (auth && staffWrites) expected = expected.Concat(StaffWriteRoutes);
+        if (auth && profileWrites) expected = expected.Concat(ProfileWriteRoutes);
 
         // An added route or method must receive intentional security review.
         Assert.Equal(expected.OrderBy(key => key, StringComparer.Ordinal).ToArray(),
@@ -133,7 +170,7 @@ public sealed class EndpointBoundaryTests
         if (auth)
         {
             var placeholder = Guid.NewGuid().ToString();
-            foreach (var route in ReadRoutes.Concat(writes ? WriteRoutes : []).Concat(userWrites ? UserWriteRoutes : []).Concat(managerWrites ? ManagerWriteRoutes : []).Concat(staffWrites ? StaffWriteRoutes : []))
+            foreach (var route in ReadRoutes.Concat(writes ? WriteRoutes : []).Concat(userWrites ? UserWriteRoutes : []).Concat(managerWrites ? ManagerWriteRoutes : []).Concat(staffWrites ? StaffWriteRoutes : []).Concat(profileWrites ? ProfileWriteRoutes : []))
             {
                 var parts = route.Split(' ', 2);
                 var path = parts[1].Replace("{tenantId:guid}", placeholder).Replace("{id:guid}", placeholder);
