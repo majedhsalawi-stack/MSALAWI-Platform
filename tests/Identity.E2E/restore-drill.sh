@@ -68,7 +68,18 @@ cmp -s "$work/source.fingerprints" "$work/restored.fingerprints" || {
 # deliberately excluded; FK definitions are compared instead.
 security_manifest() {
     psql -X -qAt -U "$migrator" -d "$1" -v ON_ERROR_STOP=1 <<'SQL'
-WITH manifest(entry) AS (
+-- PostgreSQL 17 may round-trip these two reviewed legacy VARCHAR[] casts as
+-- equivalent per-literal text casts. Accept ONLY the exact known source
+-- definitions, mapping them to their exact restored definitions. All other
+-- expressions and all other constraints are still compared without changes.
+WITH normalized_check(relname,conname,source_def,restored_def) AS (VALUES
+    ('platform_audit_events','platform_audit_events_action_check',
+     $check$CHECK (action::text = ANY (ARRAY['platform.organization.created'::character varying, 'platform.organization.updated'::character varying, 'platform.organization.status_changed'::character varying]::text[]))$check$,
+     $check$CHECK (action::text = ANY (ARRAY['platform.organization.created'::character varying::text, 'platform.organization.updated'::character varying::text, 'platform.organization.status_changed'::character varying::text]))$check$),
+    ('platform_permission_grants','platform_permission_grants_permission_check',
+     $check$CHECK (permission::text = ANY (ARRAY['platform.organizations.read'::character varying, 'platform.organizations.create'::character varying, 'platform.organizations.update'::character varying, 'platform.organizations.status'::character varying, 'platform.users.read'::character varying, 'platform.users.create'::character varying, 'platform.users.status'::character varying, 'platform.managers.read'::character varying, 'platform.managers.manage'::character varying]::text[]))$check$,
+     $check$CHECK (permission::text = ANY (ARRAY['platform.organizations.read'::character varying::text, 'platform.organizations.create'::character varying::text, 'platform.organizations.update'::character varying::text, 'platform.organizations.status'::character varying::text, 'platform.users.read'::character varying::text, 'platform.users.create'::character varying::text, 'platform.users.status'::character varying::text, 'platform.managers.read'::character varying::text, 'platform.managers.manage'::character varying::text]))$check$)
+), manifest(entry) AS (
 SELECT format('schema|%s|%s|%s',n.nspname,pg_get_userbyid(n.nspowner),
     COALESCE((SELECT string_agg(format('%s:%s:%s:%s',a.grantee,a.grantor,a.privilege_type,a.is_grantable),',' ORDER BY a.grantee,a.grantor,a.privilege_type,a.is_grantable)
         FROM aclexplode(COALESCE(n.nspacl,acldefault('n',n.nspowner))) a),''))
@@ -85,8 +96,11 @@ SELECT format('function|%I.%I(%s)|%s|%s|%s|%s|%s',n.nspname,p.proname,pg_get_fun
         FROM aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) a),''))
 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prokind IN ('f','p')
 UNION ALL
-SELECT format('constraint|%I.%I|%s|%s|%s',n.nspname,c.relname,k.conname,k.convalidated,pg_get_constraintdef(k.oid,true))
-FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'
+SELECT format('constraint|%I.%I|%s|%s|%s',n.nspname,c.relname,k.conname,k.convalidated,
+    CASE WHEN k.contype='c' AND pg_get_constraintdef(k.oid,true)=nc.source_def THEN nc.restored_def ELSE pg_get_constraintdef(k.oid,true) END)
+FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+LEFT JOIN normalized_check nc ON nc.relname=c.relname AND nc.conname=k.conname
+WHERE n.nspname='public'
 UNION ALL
 SELECT format('trigger|%I.%I|%s|%s|%s',n.nspname,c.relname,t.tgname,t.tgenabled,pg_get_triggerdef(t.oid,true))
 FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -108,11 +122,6 @@ security_manifest "$target_db" > "$work/restored.security"
 cmp -s "$work/source.security" "$work/restored.security" || {
     echo 'Restored security or schema definitions differ (object identifiers and hashes only).' >&2
     diff -u "$work/source.security" "$work/restored.security" >&2 || true
-    # These two legacy CHECK definitions are source-code metadata, not row data.
-    for db in "$source_db" "$target_db"; do
-        echo "CHECK definition comparison: $db" >&2
-        psql -X -qAt -U "$migrator" -d "$db" -v ON_ERROR_STOP=1 -c "SELECT conname, convalidated, pg_get_constraintdef(oid,false), pg_get_constraintdef(oid,true) FROM pg_constraint WHERE conname IN ('platform_audit_events_action_check','platform_permission_grants_permission_check') ORDER BY conname" >&2
-    done
     exit 1;
 }
 

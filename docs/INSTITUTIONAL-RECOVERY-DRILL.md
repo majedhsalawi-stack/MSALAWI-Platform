@@ -3,7 +3,7 @@
 An independent PostgreSQL-only CI preflight verifies the seeded row fingerprints and security manifest without browser dependencies. The full identity-browser CI lab separately takes a **synthetic** PostgreSQL custom-format logical backup after all workflow and access tests, computes and verifies a SHA-256 checksum, restores it into a newly created database in the same disposable cluster, and verifies:
 
 1. The table inventory and deterministic SHA-256 fingerprints of every public table's canonical rows (including migration history and all institutional journals).
-2. Normalized schema/table/function ACLs, ownership, RLS configuration, exact function definitions and settings, constraints, indexes, and application triggers.
+2. Normalized schema/table/function ACLs, ownership, RLS configuration, exact function definitions and settings, constraints, indexes, and application triggers. Two specifically identified legacy VARCHAR-array CHECK definitions have an exact, reviewed equivalence mapping for PostgreSQL 17's per-literal text-cast representation on restore; no other constraint variation is ignored. Differences report only object identifiers and hashes.
 3. The approved administrative request, distinct actors and seven audit events; destructive journal statements still fail.
 4. The restricted login still cannot read raw requests or change protected tables, and a revoked manager does not regain access.
 
