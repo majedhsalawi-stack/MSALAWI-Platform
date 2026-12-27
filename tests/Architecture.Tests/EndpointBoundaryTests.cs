@@ -17,6 +17,7 @@ public sealed class EndpointBoundaryTests
         "GET /api/security/session",
         "GET /api/platform/organizations",
         "GET /api/platform/users",
+        "GET /api/platform/organizations/{id:guid}/manager",
         "GET /api/organizations",
         "GET /api/organizations/{tenantId:guid}/units",
         "GET /api/organizations/{tenantId:guid}/job-titles",
@@ -39,18 +40,28 @@ public sealed class EndpointBoundaryTests
         "PUT /api/platform/users/{id:guid}/status"
     ];
 
+    private static readonly string[] ManagerWriteRoutes = ["PUT /api/platform/organizations/{id:guid}/manager"];
+
     private static readonly string[] UnguardedRoutes = ["GET /health", "POST /api/people"];
 
     [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(false, false, true)]
-    [InlineData(false, true, false)]
-    [InlineData(false, true, true)]
-    [InlineData(true, false, false)]
-    [InlineData(true, false, true)]
-    [InlineData(true, true, false)]
-    [InlineData(true, true, true)]
-    public async Task Registered_routes_and_authorization_match_fail_closed_configuration(bool auth, bool writes, bool userWrites)
+    [InlineData(false, false, false, false)]
+    [InlineData(false, false, false, true)]
+    [InlineData(false, false, true, false)]
+    [InlineData(false, false, true, true)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, true, false, true)]
+    [InlineData(false, true, true, false)]
+    [InlineData(false, true, true, true)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, false, true, true)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, true, true, true)]
+    public async Task Registered_routes_and_authorization_match_fail_closed_configuration(bool auth, bool writes, bool userWrites, bool managerWrites)
     {
         using var factory = new WebApplicationFactory<global::Program>().WithWebHostBuilder(builder =>
         {
@@ -62,6 +73,7 @@ public sealed class EndpointBoundaryTests
             builder.UseSetting("Authentication:Audience", "architecture-test");
             builder.UseSetting("Platform:OrganizationWritesEnabled", writes.ToString());
             builder.UseSetting("Platform:UserWritesEnabled", userWrites.ToString());
+            builder.UseSetting("Platform:ManagerWritesEnabled", managerWrites.ToString());
         });
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -85,6 +97,7 @@ public sealed class EndpointBoundaryTests
         if (auth) expected = expected.Concat(ReadRoutes);
         if (auth && writes) expected = expected.Concat(WriteRoutes);
         if (auth && userWrites) expected = expected.Concat(UserWriteRoutes);
+        if (auth && managerWrites) expected = expected.Concat(ManagerWriteRoutes);
 
         // An added route or method must receive intentional security review.
         Assert.Equal(expected.OrderBy(key => key, StringComparer.Ordinal).ToArray(),
@@ -99,7 +112,7 @@ public sealed class EndpointBoundaryTests
         if (auth)
         {
             var placeholder = Guid.NewGuid().ToString();
-            foreach (var route in ReadRoutes.Concat(writes ? WriteRoutes : []).Concat(userWrites ? UserWriteRoutes : []))
+            foreach (var route in ReadRoutes.Concat(writes ? WriteRoutes : []).Concat(userWrites ? UserWriteRoutes : []).Concat(managerWrites ? ManagerWriteRoutes : []))
             {
                 var parts = route.Split(' ', 2);
                 var path = parts[1].Replace("{tenantId:guid}", placeholder).Replace("{id:guid}", placeholder);

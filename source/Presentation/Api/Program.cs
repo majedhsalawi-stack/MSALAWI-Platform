@@ -32,6 +32,8 @@ if (authenticationEnabled)
     builder.Services.AddScoped<PlatformOrganizationWriter>();
     builder.Services.AddScoped<PlatformUserDirectory>();
     builder.Services.AddScoped<PlatformUserWriter>();
+    builder.Services.AddScoped<PlatformManagerDirectory>();
+    builder.Services.AddScoped<PlatformManagerWriter>();
     builder.Services.AddScoped<OrganizationUnitDirectory>();
     builder.Services.AddScoped<JobTitleDirectory>();
     builder.Services.AddScoped<PositionDirectory>();
@@ -152,6 +154,32 @@ if (authenticationEnabled)
         }).RequireAuthorization();
     }
 
+    var managerWritesEnabled = builder.Configuration.GetValue<bool>("Platform:ManagerWritesEnabled");
+    app.MapGet("/api/platform/organizations/{id:guid}/manager", async (
+        Guid id, IVerifiedIdentityContext identity, PlatformManagerDirectory directory, CancellationToken cancellationToken) =>
+    {
+        var verified = identity.GetIdentity();
+        if (verified is null) return Results.Unauthorized();
+        if (id==Guid.Empty) return Results.BadRequest();
+        var state=await directory.GetAsync(verified,id,managerWritesEnabled,cancellationToken);
+        return state is null ? Results.Forbid() : Results.Ok(state);
+    }).RequireAuthorization();
+
+    if (managerWritesEnabled)
+    {
+        app.MapPut("/api/platform/organizations/{id:guid}/manager", async (
+            Guid id, ManagerAssignment assignment, IVerifiedIdentityContext identity, PlatformManagerWriter writer,
+            CancellationToken cancellationToken) =>
+        {
+            var verified=identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            if (id==Guid.Empty || assignment.UserId is null || assignment.UserId==Guid.Empty || assignment.Active is null)
+                return Results.BadRequest();
+            return await writer.SetAsync(verified,id,assignment.UserId.Value,assignment.Active.Value,cancellationToken)
+                ? Results.NoContent() : Results.Forbid();
+        }).RequireAuthorization();
+    }
+
     app.MapGet("/api/organizations", async (
         IVerifiedIdentityContext identity, OrganizationDirectory directory,
         CancellationToken cancellationToken) =>
@@ -237,3 +265,5 @@ internal sealed record OrganizationStatus(bool? Active);
 
 internal sealed record RegisterUser(string? Subject);
 internal sealed record UserStatus(bool? Suspended);
+
+internal sealed record ManagerAssignment(Guid? UserId, bool? Active);

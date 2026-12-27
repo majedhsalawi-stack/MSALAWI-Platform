@@ -88,7 +88,8 @@ public sealed partial class PostgresPersistenceTests
                 INSERT INTO platform_permission_grants (user_id,permission) VALUES
                     (@u,'platform.organizations.read'),(@u,'platform.organizations.create'),
                     (@u,'platform.organizations.update'),(@u,'platform.organizations.status'),
-                    (@u,'platform.users.read'),(@u,'platform.users.create'),(@u,'platform.users.status');
+                    (@u,'platform.users.read'),(@u,'platform.users.create'),(@u,'platform.users.status'),
+                    (@u,'platform.managers.read'),(@u,'platform.managers.manage');
                 """);
 
             using var rsa = RSA.Create(2048);
@@ -241,6 +242,7 @@ public sealed partial class PostgresPersistenceTests
                 {
                 builder.UseSetting("Platform:OrganizationWritesEnabled", "true");
                 builder.UseSetting("Platform:UserWritesEnabled", "true");
+                builder.UseSetting("Platform:ManagerWritesEnabled", "true");
             });
             using var writeClient = writable.CreateClient(new WebApplicationFactoryClientOptions
             {
@@ -385,6 +387,111 @@ public sealed partial class PostgresPersistenceTests
             {
                 Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>bootstrap.ExecuteScalarAsync())).SqlState);
             }
+            // Manager assignment: separate feature flag, grant, and restricted DB execution.
+            var managerPath=$"{platform}/{tenantB.Value}/manager";
+            using (var disabledManager = new HttpRequestMessage(HttpMethod.Put,managerPath))
+            {
+                disabledManager.Headers.Authorization=new AuthenticationHeaderValue("Bearer",valid);
+                disabledManager.Content=JsonContent.Create(new { userId=target,active=true });
+                using var response=await client.SendAsync(disabledManager);
+                Assert.Contains(response.StatusCode,new[]{HttpStatusCode.NotFound,HttpStatusCode.MethodNotAllowed});
+            }
+            using (var readOnly = await client.GetAsync(managerPath))
+                Assert.Equal(HttpStatusCode.Unauthorized,readOnly.StatusCode);
+            var managerScript=await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"runtime-platform-managers.sql"));
+            await Execute(managerScript.Replace("msalawi_runtime",runtimeRole,StringComparison.Ordinal));
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,managerPath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,managerPath,targetToken,new { userId=target,active=true });
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Put,managerPath,valid,new { userId=target });
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,managerPath,valid,new { userId=user,active=true });
+            await Execute("UPDATE platform_permission_grants SET active=false WHERE user_id=@u AND permission='platform.managers.manage'");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,managerPath,valid,new { userId=target,active=true });
+            await Execute("UPDATE platform_permission_grants SET active=true WHERE user_id=@u AND permission='platform.managers.manage'");
+            await Execute("UPDATE organizations SET active=false WHERE id=@b");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,managerPath,valid,new { userId=target,active=true });
+            await Execute("UPDATE organizations SET active=true WHERE id=@b");
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,managerPath,valid,new { userId=target,active=true });
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,managerPath,valid,new { userId=target,active=true });
+            await Expect(HttpStatusCode.NoContent,accessA,targetToken);
+            await Expect(HttpStatusCode.NoContent,accessB,targetToken);
+            foreach (var resource in new[]{"units","job-titles","positions"})
+                await Expect(HttpStatusCode.OK,$"/api/organizations/{tenantB.Value}/{resource}",targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,users,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,managerPath,targetToken,new { userId=target,active=false });
+            using (var response=await UserRequest(HttpMethod.Get,managerPath,valid))
+            {
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                Assert.True(json.RootElement.GetProperty("occupied").GetBoolean());
+                Assert.True(json.RootElement.GetProperty("canManage").GetBoolean());
+                Assert.Equal(target,json.RootElement.GetProperty("userId").GetGuid());
+            }
+            var secondCandidate=Guid.NewGuid();
+            await Execute($"INSERT INTO user_accounts(id,issuer,subject) VALUES ('{secondCandidate}',@issuer,'{secondCandidate}')");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,managerPath,valid,new { userId=secondCandidate,active=true });
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,managerPath,valid,new { userId=secondCandidate,active=false });
+            // Revocation remains available even when the organization is inactive.
+            await Execute("UPDATE organizations SET active=false WHERE id=@b");
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,managerPath,valid,new { userId=target,active=false });
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,managerPath,valid,new { userId=target,active=false });
+            await Execute("UPDATE organizations SET active=true WHERE id=@b");
+            await Expect(HttpStatusCode.Forbidden,accessB,targetToken);
+            await Expect(HttpStatusCode.NoContent,accessA,targetToken);
+            await using(var journal=new NpgsqlCommand("""
+                SELECT old_active,new_active,membership_created FROM public.platform_manager_audit_events
+                WHERE tenant_id=@tenant AND actor_id=@actor AND target_id=@target ORDER BY occurred_at
+                """,admin))
+            {
+                journal.Parameters.AddWithValue("tenant",tenantB.Value);
+                journal.Parameters.AddWithValue("actor",user);journal.Parameters.AddWithValue("target",target);
+                await using var reader=await journal.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());Assert.True(reader.IsDBNull(0));
+                Assert.True(reader.GetBoolean(1));Assert.True(reader.GetBoolean(2));
+                Assert.True(await reader.ReadAsync());Assert.True(reader.GetBoolean(0));
+                Assert.False(reader.GetBoolean(1));Assert.False(reader.GetBoolean(2));
+                Assert.False(await reader.ReadAsync());
+            }
+            await Execute($"UPDATE organization_memberships SET active=false WHERE tenant_id=@b AND user_id='{target}'");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,managerPath,valid,new { userId=target,active=true });
+            await Execute($"UPDATE organization_memberships SET active=true WHERE tenant_id=@b AND user_id='{target}'");
+            await Execute($"UPDATE user_accounts SET suspended=true WHERE id='{secondCandidate}'");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,managerPath,valid,new { userId=secondCandidate,active=true });
+            await Execute($"UPDATE user_accounts SET suspended=false WHERE id='{secondCandidate}'");
+            // Failure to append the journal must roll back the membership and role assignment.
+            await Execute("""
+                CREATE FUNCTION test_http_reject_manager_audit() RETURNS trigger LANGUAGE plpgsql AS $manager_audit$
+                BEGIN RAISE EXCEPTION 'Injected manager audit failure' USING ERRCODE='55000'; END;
+                $manager_audit$;
+                CREATE TRIGGER test_http_manager_audit_failure BEFORE INSERT ON platform_manager_audit_events
+                    FOR EACH ROW EXECUTE FUNCTION test_http_reject_manager_audit();
+                """);
+            try
+            {
+                await using var managerSource=NpgsqlDataSource.Create(runtimeConnection);
+                var managerWriter=new PlatformManagerWriter(managerSource);
+                var managerActor=new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,user.ToString());
+                Assert.Equal("55000",(await Assert.ThrowsAsync<PostgresException>(()=>
+                    managerWriter.SetAsync(managerActor,tenantB.Value,secondCandidate,true,default))).SqlState);
+                await using var check=new NpgsqlCommand("SELECT count(*) FROM public.organization_memberships WHERE tenant_id=@tenant AND user_id=@target",admin);
+                check.Parameters.AddWithValue("tenant",tenantB.Value);check.Parameters.AddWithValue("target",secondCandidate);
+                Assert.Equal(0L,(long)(await check.ExecuteScalarAsync())!);
+            }
+            finally
+            {
+                await Execute("DROP TRIGGER test_http_manager_audit_failure ON platform_manager_audit_events; DROP FUNCTION test_http_reject_manager_audit();");
+            }
+            // Competing appointments are serialized; exactly one may win.
+            await using (var raceSource=NpgsqlDataSource.Create(runtimeConnection))
+            {
+                var raceWriter=new PlatformManagerWriter(raceSource);
+                var raceActor=new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,user.ToString());
+                var results=await Task.WhenAll(
+                    raceWriter.SetAsync(raceActor,tenantB.Value,target,true,default),
+                    raceWriter.SetAsync(raceActor,tenantB.Value,secondCandidate,true,default)).WaitAsync(TimeSpan.FromSeconds(15));
+                Assert.Single(results.Where(x=>x));
+                var winner=results[0]?target:secondCandidate;
+                Assert.True(await raceWriter.SetAsync(raceActor,tenantB.Value,winner,false,default));
+            }
             // Disable the actual member's tenant with the same already-issued JWT.
             var statusPath = $"{platform}/{tenantA.Value}/status";
             async Task SetStatus(HttpStatusCode expected, string? token, object body, string? path = null)
@@ -477,6 +584,9 @@ public sealed partial class PostgresPersistenceTests
                 "UPDATE public.organizations SET name_en='denied' WHERE false",
                 "UPDATE public.organizations SET active=false WHERE false",
                 "UPDATE public.user_accounts SET suspended=true WHERE false",
+                "UPDATE public.role_assignments SET active=true WHERE false",
+                "UPDATE public.organization_memberships SET active=true WHERE false",
+                "DELETE FROM public.platform_manager_audit_events WHERE false",
                 "DELETE FROM public.platform_user_audit_events WHERE false",
                 "DELETE FROM public.organizations WHERE false",
                 "INSERT INTO public.platform_audit_events (id,actor_id,organization_id,action) SELECT gen_random_uuid(),id,id,'platform.organization.created' FROM public.user_accounts WHERE false",
@@ -627,6 +737,9 @@ public sealed partial class PostgresPersistenceTests
             var userWriter = new PlatformUserWriter(source);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
                 userWriter.SetStatusAsync(actor,target,true,default))).SqlState);
+            var managerWriterAfterReset=new PlatformManagerWriter(source);
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
+                managerWriterAfterReset.SetAsync(actor,tenantB.Value,target,true,default))).SqlState);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, (await Assert.ThrowsAsync<PostgresException>(() =>
                 writer.SetStatusAsync(actor, tenantA.Value, false, default))).SqlState);
 

@@ -2,6 +2,7 @@ export interface Organization { id: string; nameAr: string; nameEn: string }
 export interface PlatformOrganization extends Organization { active: boolean }
 export interface PlatformCapabilities { canCreate: boolean; canUpdate: boolean; canSetStatus: boolean }
 export interface PlatformUser { id: string; subject: string; suspended: boolean; protected: boolean }
+export interface PlatformManagerState { userId: string|null; subject: string|null; occupied: boolean; canManage: boolean }
 export interface PlatformUserCapabilities { canCreate: boolean; canSetStatus: boolean }
 export interface OrganizationNames { nameAr: string; nameEn: string }
 export interface Unit { id: string; parentId: string | null; code: string; nameAr: string; nameEn: string; unitType: string; active: boolean }
@@ -29,7 +30,7 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     if (!response.ok) throw new ApiError(response.status)
     return await response.json() as T
   }
-  async function write(path: string, method: 'POST' | 'PUT', names: OrganizationNames | {active: boolean} | {subject: string} | {suspended: boolean}, signal?: AbortSignal): Promise<void> {
+  async function write(path: string, method: 'POST' | 'PUT', names: OrganizationNames | {active: boolean} | {subject: string} | {suspended: boolean} | {userId: string; active: boolean}, signal?: AbortSignal): Promise<void> {
     const token = await getToken()
     if (!token.trim()) throw new ApiError(401)
     const response = await fetch(path, {
@@ -52,6 +53,9 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     return '/api/organizations/' + tenant + '/' + resource
   }
   return {
+    platformManager: (tenant: string, signal?: AbortSignal) => read<PlatformManagerState>('/api/platform/organizations/' + organizationId(tenant) + '/manager', signal),
+    setPlatformManager: (tenant: string, userId: string, active: boolean, signal?: AbortSignal) =>
+      write('/api/platform/organizations/' + organizationId(tenant) + '/manager', 'PUT', {userId:organizationId(userId),active}, signal),
     platformUsers: (signal?: AbortSignal) => read<PlatformUser[]>('/api/platform/users', signal),
     platformUserCapabilities: (signal?: AbortSignal) => read<PlatformUserCapabilities>('/api/platform/users/capabilities', signal),
     registerPlatformUser: (subject: string, signal?: AbortSignal) => write('/api/platform/users', 'POST', {subject}, signal),

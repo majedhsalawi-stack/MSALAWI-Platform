@@ -151,6 +151,32 @@ try {
       assert.equal(fresh.directory.status(),403)
       assert.equal((await fresh.page.request.get(usersPath,{headers:{authorization:fresh.authorizationHeader}})).status(),403)
       assert.equal((await fresh.page.request.get(portal+'/api/organizations/'+a+'/units',{headers:{authorization:fresh.authorizationHeader}})).status(),403)
+      checkpoint('manager assignment: appoint activated user in organization B')
+      const panel=page.getByRole('region',{name:'Control center — organization managers',exact:true})
+      await panel.getByTestId('manager-organization').selectOption(b,{timeout:10000})
+      await panel.getByTestId('manager-candidate').selectOption(registeredId,{timeout:15000})
+      await panel.getByRole('button',{name:'Appoint manager',exact:true}).click({timeout:10000})
+      await panel.getByRole('button',{name:'Confirm assignment',exact:true}).click({timeout:10000,noWaitAfter:true})
+      await panel.getByRole('status').filter({hasText:'Manager assignment updated'}).waitFor({state:'visible',timeout:15000})
+      await panel.getByTestId('current-manager').filter({hasText:newSubject}).waitFor({state:'visible',timeout:15000})
+      const managerPath=portal+'/api/platform/organizations/'+b+'/manager'
+      const assigned=await page.request.get(managerPath,{headers:ownerHeaders,timeout:10000})
+      assert.equal(assigned.status(),200)
+      assert.equal((await assigned.json()).userId,registeredId)
+      const freshHeaders={authorization:fresh.authorizationHeader}
+      const bUnits=portal+'/api/organizations/'+b+'/units'
+      assert.equal((await fresh.page.request.get(bUnits,{headers:freshHeaders,timeout:10000})).status(),200)
+      assert.equal((await fresh.page.request.get(portal+'/api/organizations/'+a+'/units',{headers:freshHeaders,timeout:10000})).status(),403)
+      assert.equal((await fresh.page.request.put(managerPath,{headers:freshHeaders,data:{userId:registeredId,active:false},timeout:10000})).status(),403)
+      checkpoint('manager assignment: revoke and deny the same bearer ticket')
+      await panel.getByRole('button',{name:'Revoke assignment',exact:true}).click({timeout:10000})
+      await panel.getByRole('button',{name:'Confirm revocation',exact:true}).click({timeout:10000,noWaitAfter:true})
+      await panel.getByTestId('current-manager').filter({hasText:'No assigned manager'}).waitFor({state:'visible',timeout:15000})
+      const revoked=await page.request.get(managerPath,{headers:ownerHeaders,timeout:10000})
+      assert.equal(revoked.status(),200)
+      assert.equal((await revoked.json()).occupied,false)
+      assert.equal((await fresh.page.request.get(bUnits,{headers:freshHeaders,timeout:10000})).status(),403)
+      console.log('Manager: real UI appointment and revocation, single-tenant scope and existing-token denial verified.')
       await logout(fresh.page)
     } finally { await newContext.close() }
 

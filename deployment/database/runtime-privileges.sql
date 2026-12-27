@@ -25,4 +25,6 @@ REVOKE ALL ON TABLE public.platform_user_audit_events FROM PUBLIC, msalawi_runti
 REVOKE ALL ON FUNCTION public.bootstrap_platform_owner(text,text,uuid,uuid) FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON FUNCTION public.register_platform_user(text,text,uuid,text,uuid) FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON FUNCTION public.set_platform_user_status(text,text,uuid,boolean,uuid) FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON TABLE public.platform_manager_audit_events FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON FUNCTION public.set_platform_organization_manager(text,text,uuid,uuid,boolean,uuid) FROM PUBLIC, msalawi_runtime;
 COMMIT;

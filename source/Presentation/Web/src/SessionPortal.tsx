@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { createInstitutionalClient } from './institutionalApi'
 import { PlatformDirectory } from './PlatformDirectory'
 import { PlatformUsers } from './PlatformUsers'
+import { PlatformManagers } from './PlatformManagers'
 import { InstitutionalWorkspace } from './InstitutionalWorkspace'
 
 export type Session = { status: 'loading' | 'anonymous' | 'error' } |
@@ -15,7 +16,7 @@ const copy = {
 
 function AuthenticatedWorkspace({session, lang}: {session: Extract<Session, {status: 'authenticated'}>; lang: 'ar'|'en'}) {
   const client = useMemo(() => createInstitutionalClient(session.getAccessToken), [session.sessionId, session.getAccessToken])
-  return <><InstitutionalWorkspace client={client} lang={lang}/><PlatformDirectory client={client} lang={lang}/><PlatformUsers client={client} lang={lang}/></>
+  return <><InstitutionalWorkspace client={client} lang={lang}/><PlatformDirectory client={client} lang={lang}/><PlatformUsers client={client} lang={lang}/><PlatformManagers client={client} lang={lang}/></>
 }
 
 // Provider-neutral shell. Only a trusted OIDC adapter may supply authenticated state.
