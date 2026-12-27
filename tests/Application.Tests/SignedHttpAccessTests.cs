@@ -488,7 +488,7 @@ public sealed partial class PostgresPersistenceTests
                 var results=await Task.WhenAll(
                     raceWriter.SetAsync(raceActor,tenantB.Value,target,true,default),
                     raceWriter.SetAsync(raceActor,tenantB.Value,secondCandidate,true,default)).WaitAsync(TimeSpan.FromSeconds(15));
-                Assert.Single(results.Where(x=>x));
+                Assert.Single(results, x=>x);
                 var winner=results[0]?target:secondCandidate;
                 Assert.True(await raceWriter.SetAsync(raceActor,tenantB.Value,winner,false,default));
             }
