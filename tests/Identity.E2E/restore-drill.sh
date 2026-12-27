@@ -111,6 +111,15 @@ cmp -s "$work/source.security" "$work/restored.security" || {
     exit 1;
 }
 
+# Independent preflight verifies the migrated/seeded schema without browser installation.
+# The full identity-browser run MUST still execute the workflow-specific assertions below.
+if [ "${MSALAWI_RESTORE_SCHEMA_PREFLIGHT:-0}" = 1 ]; then
+    dropdb -U "$migrator" "$target_db"
+    created=0
+    echo 'Restore schema preflight passed: table fingerprints and security manifest (synthetic lab only).'
+    exit 0
+fi
+
 psql -X -q -U "$migrator" -d "$target_db" -v ON_ERROR_STOP=1 <<'SQL'
 DO $verify$
 BEGIN

@@ -145,6 +145,35 @@ jobs:
         if: always()
         run: docker compose -f deployment/docker-compose.pilot.yml down --volumes
 
+  recovery-schema-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Generate disposable PostgreSQL credentials
+        run: |
+          set -eu
+          admin=$(openssl rand -hex 24)
+          runtime=$(openssl rand -hex 24)
+          echo "::add-mask::$admin"
+          echo "::add-mask::$runtime"
+          echo "MSALAWI_E2E_DB_PASSWORD=$admin" >> "$GITHUB_ENV"
+          echo "MSALAWI_E2E_RUNTIME_PASSWORD=$runtime" >> "$GITHUB_ENV"
+          echo "MSALAWI_E2E_TLS_DIRECTORY=$RUNNER_TEMP/msalawi-recovery-tls" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/msalawi-recovery-tls"
+      - name: Start disposable PostgreSQL only
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --wait postgres
+      - name: Migrate and seed synthetic institutions and restricted login
+        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql deployment/database/runtime-organization-governance.sql deployment/database/runtime-organization-unit-management.sql deployment/database/runtime-organization-workforce.sql deployment/database/runtime-organization-approvals.sql
+      - name: Independently verify restored schema, ACLs and seeded rows
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml exec -T -e MSALAWI_RESTORE_SCHEMA_PREFLIGHT=1 postgres sh -s < tests/Identity.E2E/restore-drill.sh
+      - name: Destroy synthetic lab
+        if: always()
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml down -v --remove-orphans
+
   identity-browser:
     # Pin the runner OS supported by the pinned browser automation version.
     runs-on: ubuntu-24.04
