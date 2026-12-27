@@ -38,6 +38,7 @@ services:
       Platform__OrganizationWritesEnabled: "true"
       Platform__UserWritesEnabled: "true"
       Platform__ManagerWritesEnabled: "true"
+      Organization__StaffWritesEnabled: "true"
       ConnectionStrings__MSALAWI: Host=postgres;Database=msalawi_identity_e2e;Username=msalawi_runtime;Password=${MSALAWI_E2E_RUNTIME_PASSWORD:?synthetic runtime secret required}
     volumes:
       - ${MSALAWI_E2E_TLS_DIRECTORY:?lab TLS directory required}/ca.crt:/usr/local/share/ca-certificates/msalawi-identity-lab.crt:ro

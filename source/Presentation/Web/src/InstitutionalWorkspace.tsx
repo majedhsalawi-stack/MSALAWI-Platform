@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { OrganizationStaff } from './OrganizationStaff'
 import { createInstitutionalClient } from './institutionalApi'
 import { useOrganizations, useDirectory } from './useInstitutionalData'
 
@@ -34,13 +35,14 @@ export function InstitutionalWorkspace({client, lang}: {client: Client; lang: La
   const tenant = selection?.client === client && state.data.some(x => x.id === selection.id) ? selection.id : ''
   return <section className="panel" dir={lang === 'ar' ? 'rtl' : 'ltr'} lang={lang}>
     <h2>{t.organizations}</h2>
-    <label>{t.select} <select value={tenant} onChange={e => setSelection({client, id: e.target.value})}>
+    <label>{t.select} <select data-testid="workspace-organization" value={tenant} onChange={e => setSelection({client, id: e.target.value})}>
       <option value="">{t.select}</option>
       {state.data.map(org => <option key={org.id} value={org.id}>{lang === 'ar' ? org.nameAr : org.nameEn}</option>)}
     </select></label>
     {tenant && <>
       <div className="directory-tabs">{resources.map(r => <button key={r} aria-pressed={r === resource} onClick={() => setResource(r)}>{t[r]}</button>)}</div>
       <Directory client={client} tenant={tenant} resource={resource} lang={lang}/>
+      <OrganizationStaff key={tenant} client={client} tenant={tenant} lang={lang}/>
     </>}
   </section>
 }

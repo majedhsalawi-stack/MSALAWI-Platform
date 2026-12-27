@@ -3,6 +3,8 @@ export interface PlatformOrganization extends Organization { active: boolean }
 export interface PlatformCapabilities { canCreate: boolean; canUpdate: boolean; canSetStatus: boolean }
 export interface PlatformUser { id: string; subject: string; suspended: boolean; protected: boolean }
 export interface PlatformManagerState { userId: string|null; subject: string|null; occupied: boolean; canManage: boolean }
+export interface OrganizationStaffMember { userId: string; subject: string; active: boolean; accountSuspended: boolean; membershipActive: boolean; canChange: boolean }
+export interface OrganizationStaffState { canManage: boolean; members: OrganizationStaffMember[] }
 export interface PlatformUserCapabilities { canCreate: boolean; canSetStatus: boolean }
 export interface OrganizationNames { nameAr: string; nameEn: string }
 export interface Unit { id: string; parentId: string | null; code: string; nameAr: string; nameEn: string; unitType: string; active: boolean }
@@ -53,6 +55,9 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     return '/api/organizations/' + tenant + '/' + resource
   }
   return {
+    organizationStaff: (tenant: string, signal?: AbortSignal) => read<OrganizationStaffState>('/api/organizations/' + organizationId(tenant) + '/staff', signal),
+    setOrganizationStaff: (tenant: string, userId: string, active: boolean, signal?: AbortSignal) =>
+      write('/api/organizations/' + organizationId(tenant) + '/staff', 'PUT', {userId:organizationId(userId),active}, signal),
     platformManager: (tenant: string, signal?: AbortSignal) => read<PlatformManagerState>('/api/platform/organizations/' + organizationId(tenant) + '/manager', signal),
     setPlatformManager: (tenant: string, userId: string, active: boolean, signal?: AbortSignal) =>
       write('/api/platform/organizations/' + organizationId(tenant) + '/manager', 'PUT', {userId:organizationId(userId),active}, signal),

@@ -34,6 +34,8 @@ if (authenticationEnabled)
     builder.Services.AddScoped<PlatformUserWriter>();
     builder.Services.AddScoped<PlatformManagerDirectory>();
     builder.Services.AddScoped<PlatformManagerWriter>();
+    builder.Services.AddScoped<OrganizationStaffDirectory>();
+    builder.Services.AddScoped<OrganizationStaffWriter>();
     builder.Services.AddScoped<OrganizationUnitDirectory>();
     builder.Services.AddScoped<JobTitleDirectory>();
     builder.Services.AddScoped<PositionDirectory>();
@@ -180,6 +182,39 @@ if (authenticationEnabled)
         }).RequireAuthorization();
     }
 
+    var staffWritesEnabled = builder.Configuration.GetValue<bool>("Organization:StaffWritesEnabled");
+    app.MapGet("/api/organizations/{tenantId:guid}/staff", async (
+        Guid tenantId, IVerifiedIdentityContext identity, OrganizationStaffDirectory directory, CancellationToken cancellationToken) =>
+    {
+        var verified=identity.GetIdentity();
+        if (verified is null) return Results.Unauthorized();
+        if (tenantId==Guid.Empty) return Results.BadRequest();
+        var state=await directory.ListAsync(verified,tenantId,staffWritesEnabled,cancellationToken);
+        return state is null ? Results.Forbid() : Results.Ok(state);
+    }).RequireAuthorization();
+
+    if (staffWritesEnabled)
+    {
+        app.MapPut("/api/organizations/{tenantId:guid}/staff", async (
+            Guid tenantId, StaffAssignment assignment, IVerifiedIdentityContext identity,
+            OrganizationStaffWriter writer, CancellationToken cancellationToken) =>
+        {
+            var verified=identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            if (tenantId==Guid.Empty || assignment.UserId is null || assignment.UserId==Guid.Empty || assignment.Active is null)
+                return Results.BadRequest();
+            try
+            {
+                return await writer.SetAsync(verified,tenantId,assignment.UserId.Value,assignment.Active.Value,cancellationToken)
+                    ? Results.NoContent() : Results.Forbid();
+            }
+            catch (PostgresException error) when (error.SqlState==PostgresErrorCodes.InsufficientPrivilege)
+            {
+                return Results.Forbid();
+            }
+        }).RequireAuthorization();
+    }
+
     app.MapGet("/api/organizations", async (
         IVerifiedIdentityContext identity, OrganizationDirectory directory,
         CancellationToken cancellationToken) =>
@@ -267,3 +302,5 @@ internal sealed record RegisterUser(string? Subject);
 internal sealed record UserStatus(bool? Suspended);
 
 internal sealed record ManagerAssignment(Guid? UserId, bool? Active);
+
+internal sealed record StaffAssignment(Guid? UserId, bool? Active);

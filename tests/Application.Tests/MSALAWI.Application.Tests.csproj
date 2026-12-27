@@ -13,6 +13,7 @@
     <None Include="../../deployment/database/runtime-platform-writes.sql" Link="runtime-platform-writes.sql" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../deployment/database/runtime-platform-users.sql" Link="runtime-platform-users.sql" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../deployment/database/runtime-platform-managers.sql" Link="runtime-platform-managers.sql" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../deployment/database/runtime-organization-staff.sql" Link="runtime-organization-staff.sql" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../source/Infrastructure/MSALAWI.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

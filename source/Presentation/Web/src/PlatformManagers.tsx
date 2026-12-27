@@ -8,12 +8,12 @@ type Manager={client:Client; tenant:string; state:PlatformManagerState}
 const copy={
   ar:{title:'الإدارة المركزية — مديرو الجهات',org:'الجهة',choose:'اختر الجهة',user:'المستخدم المؤهل',chooseUser:'اختر المستخدم',
     current:'المدير المكلّف',vacant:'لا يوجد مدير مكلّف',other:'تكليف موجود بحساب من مزود هوية آخر',inactive:'الجهة معطلة',
-    hint:'التكليف يمنح صلاحيات قراءة البيانات التنظيمية لهذه الجهة فقط، ولا يمنح صلاحيات إدارة مركزية أو إدارة أدوار.',
+    hint:'التكليف يمنح قراءة البيانات التنظيمية وإدارة دور الموظف المحصور بهذه الجهة عند تفعيل الميزة، دون صلاحيات الإدارة المركزية أو إنشاء أدوار.',
     appoint:'تعيين مدير',revoke:'سحب التكليف',confirm:'تأكيد التكليف',confirmRevoke:'تأكيد سحب التكليف',cancel:'إلغاء',
     saved:'تم تحديث تكليف المدير',denied:'تعذر التغيير: راجع حالة الجهة والمستخدم والصلاحيات',error:'تعذر تحميل التكليف أو حفظه. أعد التحقق قبل المحاولة.',loading:'جارٍ تحميل التكليف',refresh:'تحديث التكليف والمستخدمين'},
   en:{title:'Control center — organization managers',org:'Organization',choose:'Choose organization',user:'Eligible user',chooseUser:'Choose user',
     current:'Assigned manager',vacant:'No assigned manager',other:'An assignment exists for another identity provider',inactive:'Organization inactive',
-    hint:'The pilot assignment grants organizational read access for this organization only, not central administration or role management.',
+    hint:'The pilot assignment grants organizational read access and limited staff delegation when enabled, not central administration or custom role management.',
     appoint:'Appoint manager',revoke:'Revoke assignment',confirm:'Confirm assignment',confirmRevoke:'Confirm revocation',cancel:'Cancel',
     saved:'Manager assignment updated',denied:'Change denied: check organization, account and permissions',error:'Unable to load or save the assignment. Verify before retrying.',loading:'Loading assignment',refresh:'Refresh assignment and users'}
 }

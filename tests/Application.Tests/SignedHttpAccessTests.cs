@@ -243,6 +243,7 @@ public sealed partial class PostgresPersistenceTests
                 builder.UseSetting("Platform:OrganizationWritesEnabled", "true");
                 builder.UseSetting("Platform:UserWritesEnabled", "true");
                 builder.UseSetting("Platform:ManagerWritesEnabled", "true");
+                builder.UseSetting("Organization:StaffWritesEnabled", "true");
             });
             using var writeClient = writable.CreateClient(new WebApplicationFactoryClientOptions
             {
@@ -430,6 +431,119 @@ public sealed partial class PostgresPersistenceTests
             await Execute($"INSERT INTO user_accounts(id,issuer,subject) VALUES ('{secondCandidate}',@issuer,'{secondCandidate}')");
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,managerPath,valid,new { userId=secondCandidate,active=true });
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,managerPath,valid,new { userId=secondCandidate,active=false });
+            // Delegation is limited to the live designated manager, exact account ID and one fixed role.
+            var staffPath=$"/api/organizations/{tenantB.Value}/staff";
+            var staffPathA=$"/api/organizations/{tenantA.Value}/staff";
+            var staffId=Guid.NewGuid();
+            var staffToken=Token(staffId.ToString());
+            var wrongIssuerStaff=Guid.NewGuid();
+            await Execute($"INSERT INTO user_accounts(id,issuer,subject) VALUES ('{staffId}',@issuer,'{staffId}'),('{wrongIssuerStaff}','https://other.example.invalid','{wrongIssuerStaff}'); INSERT INTO organization_memberships(tenant_id,user_id) VALUES (@a,'{staffId}'); INSERT INTO role_assignments(tenant_id,user_id,role_id) VALUES (@a,'{staffId}',@r)");
+            using (var disabledStaff = new HttpRequestMessage(HttpMethod.Put,staffPath))
+            {
+                disabledStaff.Headers.Authorization=new AuthenticationHeaderValue("Bearer",targetToken);
+                disabledStaff.Content=JsonContent.Create(new { userId=staffId,active=true });
+                using var response=await client.SendAsync(disabledStaff);
+                Assert.Contains(response.StatusCode,new[]{HttpStatusCode.NotFound,HttpStatusCode.MethodNotAllowed});
+            }
+            using (var view=await UserRequest(HttpMethod.Get,staffPath,targetToken))
+            {
+                Assert.Equal(HttpStatusCode.OK,view.StatusCode);
+                using var json=JsonDocument.Parse(await view.Content.ReadAsStringAsync());
+                Assert.False(json.RootElement.GetProperty("canManage").GetBoolean());
+                Assert.Empty(json.RootElement.GetProperty("members").EnumerateArray());
+            }
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=true });
+            var staffScript=await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"runtime-organization-staff.sql"));
+            await Execute(staffScript.Replace("msalawi_runtime",runtimeRole,StringComparison.Ordinal));
+            await UserExpect(HttpStatusCode.Unauthorized,HttpMethod.Get,staffPath,null);
+            await UserExpect(HttpStatusCode.Unauthorized,HttpMethod.Put,staffPath,null,new { userId=staffId,active=true });
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,staffPath,valid);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,staffPath,staffToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,staffPathA,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPathA,targetToken,new { userId=staffId,active=true });
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,valid,new { userId=staffId,active=true });
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Put,staffPath,targetToken,new { userId=staffId });
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=target,active=true });
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=user,active=true });
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=wrongIssuerStaff,active=true });
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=Guid.NewGuid(),active=true });
+            await Execute($"UPDATE user_accounts SET suspended=true WHERE id='{staffId}'");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=true });
+            await Execute($"UPDATE user_accounts SET suspended=false WHERE id='{staffId}'");
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=true });
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=true });
+            using (var view=await UserRequest(HttpMethod.Get,staffPath,targetToken))
+            {
+                Assert.Equal(HttpStatusCode.OK,view.StatusCode);
+                using var json=JsonDocument.Parse(await view.Content.ReadAsStringAsync());
+                Assert.True(json.RootElement.GetProperty("canManage").GetBoolean());
+                var staffRow=Assert.Single(json.RootElement.GetProperty("members").EnumerateArray());
+                Assert.Equal(staffId,staffRow.GetProperty("userId").GetGuid());
+                Assert.True(staffRow.GetProperty("active").GetBoolean());
+            }
+            await Expect(HttpStatusCode.NoContent,accessB,staffToken);
+            await Expect(HttpStatusCode.NoContent,accessA,staffToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,staffToken,new { userId=secondCandidate,active=true });
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,staffPath,staffToken);
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=false });
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=false });
+            await Expect(HttpStatusCode.Forbidden,accessB,staffToken);
+            await Expect(HttpStatusCode.NoContent,accessA,staffToken);
+            await Execute($"UPDATE organization_memberships SET active=false WHERE tenant_id=@b AND user_id='{staffId}'");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=true });
+            await Execute($"UPDATE organization_memberships SET active=true WHERE tenant_id=@b AND user_id='{staffId}'");
+            await Execute("UPDATE organizations SET active=false WHERE id=@b");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,staffPath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=true });
+            await Execute("UPDATE organizations SET active=true WHERE id=@b");
+            await Execute($"UPDATE user_accounts SET suspended=true WHERE id='{target}'");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,staffPath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=true });
+            await Execute($"UPDATE user_accounts SET suspended=false WHERE id='{target}'");
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=true });
+            await Expect(HttpStatusCode.NoContent,accessB,staffToken);
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=false });
+            await using(var staffJournal=new NpgsqlCommand("""
+                SELECT old_active,new_active,membership_created FROM public.organization_staff_audit_events
+                WHERE tenant_id=@tenant AND actor_id=@actor AND target_id=@target ORDER BY occurred_at
+                """,admin))
+            {
+                staffJournal.Parameters.AddWithValue("tenant",tenantB.Value);
+                staffJournal.Parameters.AddWithValue("actor",target);
+                staffJournal.Parameters.AddWithValue("target",staffId);
+                await using var reader=await staffJournal.ExecuteReaderAsync();
+                for(var i=0;i<4;i++)
+                {
+                    Assert.True(await reader.ReadAsync());
+                    if(i==0)Assert.True(reader.IsDBNull(0));else Assert.Equal(i%2==1,reader.GetBoolean(0));
+                    Assert.Equal(i%2==0,reader.GetBoolean(1));
+                    Assert.Equal(i==0,reader.GetBoolean(2));
+                }
+                Assert.False(await reader.ReadAsync());
+            }
+            // Failed audit append must roll back the new membership and role assignment.
+            await Execute("""
+                CREATE FUNCTION test_http_reject_staff_audit() RETURNS trigger LANGUAGE plpgsql AS $staff_audit$
+                BEGIN RAISE EXCEPTION 'Injected staff audit failure' USING ERRCODE='55000'; END;
+                $staff_audit$;
+                CREATE TRIGGER test_http_staff_audit_failure BEFORE INSERT ON organization_staff_audit_events
+                    FOR EACH ROW EXECUTE FUNCTION test_http_reject_staff_audit();
+                """);
+            try
+            {
+                await using var staffSource=NpgsqlDataSource.Create(runtimeConnection);
+                var staffWriter=new OrganizationStaffWriter(staffSource);
+                var staffActor=new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject);
+                Assert.Equal("55000",(await Assert.ThrowsAsync<PostgresException>(()=>
+                    staffWriter.SetAsync(staffActor,tenantB.Value,secondCandidate,true,default))).SqlState);
+                await using var check=new NpgsqlCommand("SELECT count(*) FROM public.organization_memberships WHERE tenant_id=@tenant AND user_id=@target",admin);
+                check.Parameters.AddWithValue("tenant",tenantB.Value);check.Parameters.AddWithValue("target",secondCandidate);
+                Assert.Equal(0L,(long)(await check.ExecuteScalarAsync())!);
+            }
+            finally
+            {
+                await Execute("DROP TRIGGER test_http_staff_audit_failure ON organization_staff_audit_events; DROP FUNCTION test_http_reject_staff_audit();");
+            }
             // Revocation remains available even when the organization is inactive.
             await Execute("UPDATE organizations SET active=false WHERE id=@b");
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,managerPath,valid,new { userId=target,active=false });
@@ -437,6 +551,8 @@ public sealed partial class PostgresPersistenceTests
             await Execute("UPDATE organizations SET active=true WHERE id=@b");
             await Expect(HttpStatusCode.Forbidden,accessB,targetToken);
             await Expect(HttpStatusCode.NoContent,accessA,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,staffPath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=true });
             await using(var journal=new NpgsqlCommand("""
                 SELECT old_active,new_active,membership_created FROM public.platform_manager_audit_events
                 WHERE tenant_id=@tenant AND actor_id=@actor AND target_id=@target ORDER BY occurred_at
@@ -587,6 +703,7 @@ public sealed partial class PostgresPersistenceTests
                 "UPDATE public.role_assignments SET active=true WHERE false",
                 "UPDATE public.organization_memberships SET active=true WHERE false",
                 "DELETE FROM public.platform_manager_audit_events WHERE false",
+                "DELETE FROM public.organization_staff_audit_events WHERE false",
                 "DELETE FROM public.platform_user_audit_events WHERE false",
                 "DELETE FROM public.organizations WHERE false",
                 "INSERT INTO public.platform_audit_events (id,actor_id,organization_id,action) SELECT gen_random_uuid(),id,id,'platform.organization.created' FROM public.user_accounts WHERE false",
@@ -737,6 +854,10 @@ public sealed partial class PostgresPersistenceTests
             var userWriter = new PlatformUserWriter(source);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
                 userWriter.SetStatusAsync(actor,target,true,default))).SqlState);
+            var staffWriterAfterReset=new OrganizationStaffWriter(source);
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
+                staffWriterAfterReset.SetAsync(new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject),
+                    tenantB.Value,staffId,true,default))).SqlState);
             var managerWriterAfterReset=new PlatformManagerWriter(source);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
                 managerWriterAfterReset.SetAsync(actor,tenantB.Value,target,true,default))).SqlState);
