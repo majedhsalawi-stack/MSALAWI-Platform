@@ -108,6 +108,11 @@ security_manifest "$target_db" > "$work/restored.security"
 cmp -s "$work/source.security" "$work/restored.security" || {
     echo 'Restored security or schema definitions differ (object identifiers and hashes only).' >&2
     diff -u "$work/source.security" "$work/restored.security" >&2 || true
+    # These two legacy CHECK definitions are source-code metadata, not row data.
+    for db in "$source_db" "$target_db"; do
+        echo "CHECK definition comparison: $db" >&2
+        psql -X -qAt -U "$migrator" -d "$db" -v ON_ERROR_STOP=1 -c "SELECT conname, convalidated, pg_get_constraintdef(oid,false), pg_get_constraintdef(oid,true) FROM pg_constraint WHERE conname IN ('platform_audit_events_action_check','platform_permission_grants_permission_check') ORDER BY conname" >&2
+    done
     exit 1;
 }
 
