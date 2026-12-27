@@ -46,6 +46,7 @@ public sealed partial class PostgresPersistenceTests
             Assert.Contains("20261210000700_PlatformPermissions", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261212000800_PlatformOrganizationManagement", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261218000900_PlatformWriteBoundary", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Contains("20261227001000_OrganizationLifecycle", await db.Database.GetAppliedMigrationsAsync());
             await VerifyIdentityConstraints(connection);
             await VerifyRuntimePrivileges(connection);
             Assert.Contains("20261203000300_AuditAppendOnly", await db.Database.GetAppliedMigrationsAsync());
@@ -385,6 +386,16 @@ public sealed partial class PostgresPersistenceTests
             auditUpdate.Parameters.AddWithValue("actor", user.ToString());
             Assert.Equal(1L, (long)(await auditUpdate.ExecuteScalarAsync())!);
         }
+        // Internal tenant unit writes must also fail for disabled organizations.
+        // They remain unexposed and the runtime login has no direct unit write grants.
+        await Execute("UPDATE organizations SET active=false WHERE id=@a");
+        Assert.False(await lookup.AllowsAsync(identity, TenantId.From(a), "people.read", default));
+        Assert.Null(await writer.CreateAsync(identity, TenantId.From(a), input with { Code = "INACTIVE" }, default));
+        Assert.False(await writer.UpdateAsync(identity, TenantId.From(a), created.Value, update with { Active = true }, default));
+        await Execute("UPDATE organizations SET active=true WHERE id=@a");
+        Assert.True(await lookup.AllowsAsync(identity, TenantId.From(a), "people.read", default));
+        Assert.False(Assert.Single((await units.ListAsync(identity, TenantId.From(a), default))!,
+            x => x.Id == created.Value).Active);
         await Execute("UPDATE role_assignments SET active=false WHERE tenant_id=@a AND user_id=@u AND role_id=@r");
         Assert.Null(await positions.ListAsync(identity, TenantId.From(a), default));
         Assert.Null(await titles.ListAsync(identity, TenantId.From(a), default));

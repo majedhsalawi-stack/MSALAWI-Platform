@@ -132,6 +132,8 @@ jobs:
             status=$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -sS -o /dev/null -w '%{http_code}' -X "$method" -H 'Content-Type: application/json' -d '{"nameAr":"Test","nameEn":"Test"}' "$target")
             case "$status" in 404|405) ;; *) echo "Unexpected write response: $status"; exit 1 ;; esac
           done
+          status=$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -sS -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' -d '{"active":false}' https://localhost:8443/api/platform/organizations/11111111-1111-4111-8111-111111111111/status)
+          case "$status" in 404|405) ;; *) echo "Unexpected lifecycle response: $status"; exit 1 ;; esac
       - name: Pilot logs
         if: failure()
         run: docker compose -f deployment/docker-compose.pilot.yml logs --no-color
@@ -222,6 +224,17 @@ jobs:
                 AND action='platform.organization.updated' AND old_name_en='Pilot Browser Created'
                 AND new_name_en='Pilot Browser Updated') <> 1 THEN
               RAISE EXCEPTION 'Update audit missing';
+            END IF;
+            IF NOT (SELECT active FROM public.organizations WHERE id='11111111-1111-4111-8111-111111111111')
+               OR (SELECT count(*) FROM public.platform_audit_events
+                   WHERE organization_id='11111111-1111-4111-8111-111111111111'
+                   AND actor_id='33333333-3333-4333-8333-333333333333'
+                   AND action='platform.organization.status_changed' AND old_active AND NOT new_active) <> 1
+               OR (SELECT count(*) FROM public.platform_audit_events
+                   WHERE organization_id='11111111-1111-4111-8111-111111111111'
+                   AND actor_id='33333333-3333-4333-8333-333333333333'
+                   AND action='platform.organization.status_changed' AND NOT old_active AND new_active) <> 1 THEN
+              RAISE EXCEPTION 'Lifecycle audit or final state invalid';
             END IF;
             IF EXISTS (SELECT 1 FROM public.organizations WHERE name_en='Denied member write') THEN
               RAISE EXCEPTION 'Denied member write persisted';

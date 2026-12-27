@@ -20,4 +20,5 @@ GRANT SELECT ON public.platform_permission_grants TO msalawi_runtime;
 REVOKE ALL ON public.platform_audit_events FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON FUNCTION public.create_platform_organization(text,text,uuid,text,text,uuid) FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON FUNCTION public.update_platform_organization(text,text,uuid,text,text,uuid) FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON FUNCTION public.set_platform_organization_status(text,text,uuid,boolean,uuid) FROM PUBLIC, msalawi_runtime;
 COMMIT;

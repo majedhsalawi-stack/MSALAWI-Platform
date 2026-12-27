@@ -81,10 +81,13 @@ public sealed partial class PostgresPersistenceTests
                 INSERT INTO user_accounts (id,issuer,subject) VALUES (@u,@issuer,@subject);
                 INSERT INTO organization_memberships (tenant_id,user_id) VALUES (@a,@u);
                 INSERT INTO tenant_roles (tenant_id,id,name) VALUES (@a,@r,'HTTP Reader');
-                INSERT INTO role_permissions (tenant_id,role_id,permission) VALUES (@a,@r,'organization.read');
+                INSERT INTO role_permissions (tenant_id,role_id,permission) VALUES
+                    (@a,@r,'organization.read'),(@a,@r,'organization.units.read'),
+                    (@a,@r,'organization.job_titles.read'),(@a,@r,'organization.positions.read');
                 INSERT INTO role_assignments (tenant_id,user_id,role_id) VALUES (@a,@u,@r);
                 INSERT INTO platform_permission_grants (user_id,permission) VALUES
-                    (@u,'platform.organizations.read'),(@u,'platform.organizations.create'),(@u,'platform.organizations.update');
+                    (@u,'platform.organizations.read'),(@u,'platform.organizations.create'),
+                    (@u,'platform.organizations.update'),(@u,'platform.organizations.status');
                 """);
 
             using var rsa = RSA.Create(2048);
@@ -178,7 +181,7 @@ public sealed partial class PostgresPersistenceTests
             }
 
             // Even a signed token with write grants cannot reach disabled routes.
-            foreach (var (method, path) in new[] { (HttpMethod.Post, platform), (HttpMethod.Put, $"{platform}/{tenantA.Value}") })
+            foreach (var (method, path) in new[] { (HttpMethod.Post, platform), (HttpMethod.Put, $"{platform}/{tenantA.Value}"), (HttpMethod.Put, $"{platform}/{tenantA.Value}/status") })
             {
                 using var request = new HttpRequestMessage(method, path);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", valid);
@@ -255,6 +258,74 @@ public sealed partial class PostgresPersistenceTests
                 using var json = JsonDocument.Parse(await capabilities.Content.ReadAsStringAsync());
                 Assert.True(json.RootElement.GetProperty("canCreate").GetBoolean());
                 Assert.True(json.RootElement.GetProperty("canUpdate").GetBoolean());
+                Assert.True(json.RootElement.GetProperty("canSetStatus").GetBoolean());
+            }
+            // Disable the actual member's tenant with the same already-issued JWT.
+            var statusPath = $"{platform}/{tenantA.Value}/status";
+            async Task SetStatus(HttpStatusCode expected, string? token, object body, string? path = null)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Put, path ?? statusPath);
+                if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                request.Content = JsonContent.Create(body);
+                using var response = await writeClient.SendAsync(request);
+                Assert.Equal(expected, response.StatusCode);
+            }
+            await SetStatus(HttpStatusCode.Unauthorized, null, new { active = false });
+            await SetStatus(HttpStatusCode.Forbidden, Token(Guid.NewGuid().ToString()), new { active = false });
+            await SetStatus(HttpStatusCode.BadRequest, valid, new { missing = true });
+            await SetStatus(HttpStatusCode.BadRequest, valid, new { active = (bool?)null });
+            await SetStatus(HttpStatusCode.Forbidden, valid, new { active = false }, $"{platform}/{Guid.NewGuid()}/status");
+            await Execute("UPDATE platform_permission_grants SET active=false WHERE user_id=@u AND permission='platform.organizations.status'");
+            await SetStatus(HttpStatusCode.Forbidden, valid, new { active = false });
+            using (var capabilities = await Send(HttpMethod.Get, platform + "/capabilities", valid))
+            {
+                using var json = JsonDocument.Parse(await capabilities.Content.ReadAsStringAsync());
+                Assert.True(json.RootElement.GetProperty("canUpdate").GetBoolean());
+                Assert.False(json.RootElement.GetProperty("canSetStatus").GetBoolean());
+            }
+            await Execute("UPDATE platform_permission_grants SET active=true WHERE user_id=@u AND permission='platform.organizations.status'");
+            await Execute("UPDATE user_accounts SET suspended=true WHERE id=@u");
+            await SetStatus(HttpStatusCode.Forbidden, valid, new { active = false });
+            await Execute("UPDATE user_accounts SET suspended=false WHERE id=@u");
+            foreach (var resource in new[] { "units", "job-titles", "positions" })
+                await Expect(HttpStatusCode.OK, $"/api/organizations/{tenantA.Value}/{resource}", valid);
+            await SetStatus(HttpStatusCode.NoContent, valid, new { active = false });
+            await SetStatus(HttpStatusCode.NoContent, valid, new { active = false }); // idempotent
+            await Expect(HttpStatusCode.NoContent, session, valid); // identity remains valid
+            foreach (var resource in new[] { "units", "job-titles", "positions", "access" })
+                await Expect(HttpStatusCode.Forbidden, $"/api/organizations/{tenantA.Value}/{resource}", valid);
+            using (var list = await Send(HttpMethod.Get, "/api/organizations", valid))
+            {
+                Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+                using var json = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+                Assert.Empty(json.RootElement.EnumerateArray());
+            }
+            using (var list = await Send(HttpMethod.Get, platform, valid))
+            {
+                Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+                using var json = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+                var own = json.RootElement.EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == tenantA.Value);
+                Assert.False(own.GetProperty("active").GetBoolean());
+            }
+            await SetStatus(HttpStatusCode.NoContent, valid, new { active = true });
+            await Expect(HttpStatusCode.NoContent, accessA, valid);
+            await Expect(HttpStatusCode.Forbidden, accessB, valid);
+            foreach (var resource in new[] { "units", "job-titles", "positions" })
+                await Expect(HttpStatusCode.OK, $"/api/organizations/{tenantA.Value}/{resource}", valid);
+            await using (var lifecycle = new NpgsqlCommand("""
+                SELECT old_active,new_active FROM public.platform_audit_events
+                WHERE organization_id=@org AND actor_id=@actor AND action='platform.organization.status_changed'
+                ORDER BY occurred_at
+                """, admin))
+            {
+                lifecycle.Parameters.AddWithValue("org", tenantA.Value);
+                lifecycle.Parameters.AddWithValue("actor", user);
+                await using var reader = await lifecycle.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                Assert.True(reader.GetBoolean(0)); Assert.False(reader.GetBoolean(1));
+                Assert.True(await reader.ReadAsync());
+                Assert.False(reader.GetBoolean(0)); Assert.True(reader.GetBoolean(1));
+                Assert.False(await reader.ReadAsync());
             }
             Guid organizationId;
             using (var created = await Send(HttpMethod.Post, platform, valid, "  مؤسسة اختبار  ", "  HTTP Created  "))
@@ -279,6 +350,7 @@ public sealed partial class PostgresPersistenceTests
             {
                 "INSERT INTO public.organizations (id,name_ar,name_en) VALUES (gen_random_uuid(),'x','x')",
                 "UPDATE public.organizations SET name_en='denied' WHERE false",
+                "UPDATE public.organizations SET active=false WHERE false",
                 "DELETE FROM public.organizations WHERE false",
                 "INSERT INTO public.platform_audit_events (id,actor_id,organization_id,action) SELECT gen_random_uuid(),id,id,'platform.organization.created' FROM public.user_accounts WHERE false",
                 "UPDATE public.platform_permission_grants SET active=true WHERE false"
@@ -394,7 +466,7 @@ public sealed partial class PostgresPersistenceTests
             await Execute("""
                 CREATE FUNCTION test_http_reject_audit() RETURNS trigger LANGUAGE plpgsql AS $http_audit$
                 BEGIN
-                    IF NEW.new_name_en = 'HTTP Rollback' THEN
+                    IF NEW.new_name_en = 'HTTP Rollback' OR NEW.action = 'platform.organization.status_changed' THEN
                         RAISE EXCEPTION 'Injected audit failure' USING ERRCODE = '55000';
                     END IF;
                     RETURN NEW;
@@ -409,6 +481,9 @@ public sealed partial class PostgresPersistenceTests
                     writer.CreateAsync(actor, "تراجع", "HTTP Rollback", default))).SqlState);
                 Assert.Equal("55000", (await Assert.ThrowsAsync<PostgresException>(() =>
                     writer.UpdateAsync(actor, organizationId, "تراجع", "HTTP Rollback", default))).SqlState);
+                Assert.Equal("55000", (await Assert.ThrowsAsync<PostgresException>(() =>
+                    writer.SetStatusAsync(actor, tenantA.Value, false, default))).SqlState);
+                await Expect(HttpStatusCode.NoContent, accessA, valid);
                 await using var check = new NpgsqlCommand(
                     "SELECT count(*) FROM public.organizations WHERE name_en IN ('HTTP Rollback','Denied after revoke')", admin);
                 Assert.Equal(0L, (long)(await check.ExecuteScalarAsync())!);
@@ -422,6 +497,8 @@ public sealed partial class PostgresPersistenceTests
             await Execute(privilegeScript.Replace("msalawi_runtime", runtimeRole, StringComparison.Ordinal));
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, (await Assert.ThrowsAsync<PostgresException>(() =>
                 writer.CreateAsync(actor, "اختبار", "Denied after reset", default))).SqlState);
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, (await Assert.ThrowsAsync<PostgresException>(() =>
+                writer.SetStatusAsync(actor, tenantA.Value, false, default))).SqlState);
 
         }
         finally

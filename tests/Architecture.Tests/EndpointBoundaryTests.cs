@@ -27,7 +27,8 @@ public sealed class EndpointBoundaryTests
     [
         "GET /api/platform/organizations/capabilities",
         "POST /api/platform/organizations",
-        "PUT /api/platform/organizations/{id:guid}"
+        "PUT /api/platform/organizations/{id:guid}",
+        "PUT /api/platform/organizations/{id:guid}/status"
     ];
 
     private static readonly string[] UnguardedRoutes = ["GET /health", "POST /api/people"];

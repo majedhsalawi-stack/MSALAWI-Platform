@@ -87,6 +87,9 @@ try {
       })
       assert.equal(denied.status(), 403)
     }
+    const deniedStatus = await page.request.put(portal + '/api/platform/organizations/' + a + '/status',
+      {headers:{authorization:authorizationHeader},data:{active:false}})
+    assert.equal(deniedStatus.status(), 403)
     await logout(page)
     console.log('Member: real OIDC login, three tenant directories, cross-tenant denials and logout verified.')
   } finally { await memberContext.close() }
@@ -118,6 +121,36 @@ try {
     assert.equal((await updated).status(), 204)
     await page.getByRole('cell', {name:'Pilot Browser Updated', exact:true}).waitFor({state:'visible'})
     assert.equal(await page.getByRole('cell', {name:'Pilot Browser Created', exact:true}).count(), 0)
+    const association = page.getByRole('row').filter({has:page.getByRole('cell',{name:'Pilot Association A',exact:true})})
+    async function statusChange(button, nextLabel) {
+      await association.getByRole('button',{name:button,exact:true}).click()
+      await page.getByRole('group',{name:button,exact:true}).waitFor({state:'visible'})
+      const changed = page.waitForResponse(r => r.url() === portal + '/api/platform/organizations/' + a + '/status' && r.request().method() === 'PUT', {timeout})
+      await page.getByRole('button',{name:'Confirm',exact:true}).click()
+      assert.equal((await changed).status(),204)
+      await association.getByRole('cell',{name:nextLabel,exact:true}).waitFor({state:'visible'})
+    }
+    await statusChange('Deactivate','Inactive')
+    // Authenticate a member while its organization is inactive, then reuse
+    // that exact bearer ticket after reactivation without re-authentication.
+    const disabledContext = await browser.newContext({ignoreHTTPSErrors:false})
+    try {
+      const disabled = await login(disabledContext,'pilot-member','Synthetic-Member-Only-1739!')
+      assert.deepEqual(await disabled.orgResponse.json(),[])
+      assert.equal(disabled.directory.status(),403)
+      for (const resource of ['units','job-titles','positions','access']) {
+        const response = await disabled.page.request.get(portal + '/api/organizations/' + a + '/' + resource,
+          {headers:{authorization:disabled.authorizationHeader}})
+        assert.equal(response.status(),403)
+      }
+      await statusChange('Activate','Active')
+      const restored = await disabled.page.request.get(portal + '/api/organizations/' + a + '/units',
+        {headers:{authorization:disabled.authorizationHeader}})
+      assert.equal(restored.status(),200)
+      assert.deepEqual((await restored.json()).map(unit => unit.nameEn),['Pilot Operations A'])
+      await logout(disabled.page)
+      console.log('Lifecycle: real browser confirmation, disabled tenant denial and same-token restoration verified.')
+    } finally { await disabledContext.close() }
     const tenant = await page.request.get(portal + '/api/organizations/' + a + '/units',
       {headers:{authorization:authorizationHeader}})
     assert.equal(tenant.status(), 403, 'Central read does not grant tenant directory access')

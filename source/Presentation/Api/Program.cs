@@ -96,6 +96,17 @@ if (authenticationEnabled)
             return await writer.UpdateAsync(verified, id, names.NameAr!, names.NameEn!, cancellationToken)
                 ? Results.NoContent() : Results.Forbid();
         }).RequireAuthorization();
+
+        app.MapPut("/api/platform/organizations/{id:guid}/status", async (
+            Guid id, OrganizationStatus status, IVerifiedIdentityContext identity, PlatformOrganizationWriter writer,
+            CancellationToken cancellationToken) =>
+        {
+            var verified = identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            if (id == Guid.Empty || status.Active is null) return Results.BadRequest();
+            return await writer.SetStatusAsync(verified, id, status.Active.Value, cancellationToken)
+                ? Results.NoContent() : Results.Forbid();
+        }).RequireAuthorization();
     }
 
     app.MapGet("/api/organizations", async (
@@ -178,3 +189,5 @@ internal sealed record OrganizationNames(string? NameAr, string? NameEn)
     public bool IsValid() => !string.IsNullOrWhiteSpace(NameAr) && !string.IsNullOrWhiteSpace(NameEn)
         && NameAr.Trim().Length <= 250 && NameEn.Trim().Length <= 250;
 }
+
+internal sealed record OrganizationStatus(bool? Active);

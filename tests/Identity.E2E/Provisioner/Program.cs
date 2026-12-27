@@ -32,7 +32,7 @@ await using (var db = new MsalawiDbContext(options, new UnresolvedTenantContext(
     if (db.Database.HasPendingModelChanges())
         throw new InvalidOperationException("Migration model changes are pending.");
     await db.Database.MigrateAsync();
-    if (!(await db.Database.GetAppliedMigrationsAsync()).Contains("20261218000900_PlatformWriteBoundary"))
+    if (!(await db.Database.GetAppliedMigrationsAsync()).Contains("20261227001000_OrganizationLifecycle"))
         throw new InvalidOperationException("Expected institutional migrations are missing.");
 }
 await using var admin = new NpgsqlConnection(connection);
@@ -60,7 +60,8 @@ await Execute("""
     INSERT INTO platform_permission_grants (user_id,permission) VALUES
         ('33333333-3333-4333-8333-333333333333','platform.organizations.read'),
         ('33333333-3333-4333-8333-333333333333','platform.organizations.create'),
-        ('33333333-3333-4333-8333-333333333333','platform.organizations.update');
+        ('33333333-3333-4333-8333-333333333333','platform.organizations.update'),
+        ('33333333-3333-4333-8333-333333333333','platform.organizations.status');
     INSERT INTO organization_memberships (tenant_id,user_id) VALUES
         ('11111111-1111-4111-8111-111111111111','44444444-4444-4444-8444-444444444444');
     INSERT INTO tenant_roles (tenant_id,id,name) VALUES

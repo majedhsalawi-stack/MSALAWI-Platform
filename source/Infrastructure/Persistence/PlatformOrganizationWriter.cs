@@ -13,6 +13,22 @@ public sealed class PlatformOrganizationWriter(NpgsqlDataSource dataSource)
         CancellationToken cancellationToken) =>
         await ExecuteAsync(identity, id, nameAr, nameEn, false, cancellationToken) is Guid;
 
+    public async Task<bool> SetStatusAsync(VerifiedIdentity identity, Guid id, bool active,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(identity.Issuer) || string.IsNullOrWhiteSpace(identity.Subject))
+            return false;
+        if (id == Guid.Empty) throw new ArgumentException("Valid organization identifier required.");
+        await using var command = dataSource.CreateCommand(
+            "SELECT public.set_platform_organization_status(@issuer,@subject,@id,@active,@audit)");
+        command.Parameters.AddWithValue("issuer", identity.Issuer);
+        command.Parameters.AddWithValue("subject", identity.Subject);
+        command.Parameters.AddWithValue("id", id);
+        command.Parameters.AddWithValue("active", active);
+        command.Parameters.AddWithValue("audit", Guid.NewGuid());
+        return await command.ExecuteScalarAsync(cancellationToken) is Guid;
+    }
+
     private async Task<Guid?> ExecuteAsync(VerifiedIdentity identity, Guid id, string nameAr, string nameEn,
         bool create, CancellationToken cancellationToken)
     {

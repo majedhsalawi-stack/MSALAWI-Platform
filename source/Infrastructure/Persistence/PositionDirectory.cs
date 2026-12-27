@@ -19,6 +19,7 @@ public sealed class PositionDirectory(NpgsqlDataSource dataSource)
                 SELECT DISTINCT m.tenant_id
                 FROM user_accounts u
                 JOIN organization_memberships m ON m.user_id = u.id
+                JOIN organizations o ON o.id = m.tenant_id AND o.active
                 JOIN role_assignments a ON a.tenant_id = m.tenant_id AND a.user_id = m.user_id
                 JOIN role_permissions p ON p.tenant_id = a.tenant_id AND p.role_id = a.role_id
                 WHERE u.issuer = @issuer AND u.subject = @subject

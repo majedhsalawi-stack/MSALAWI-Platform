@@ -1,5 +1,6 @@
 export interface Organization { id: string; nameAr: string; nameEn: string }
-export interface PlatformCapabilities { canCreate: boolean; canUpdate: boolean }
+export interface PlatformOrganization extends Organization { active: boolean }
+export interface PlatformCapabilities { canCreate: boolean; canUpdate: boolean; canSetStatus: boolean }
 export interface OrganizationNames { nameAr: string; nameEn: string }
 export interface Unit { id: string; parentId: string | null; code: string; nameAr: string; nameEn: string; unitType: string; active: boolean }
 export interface JobTitle { id: string; code: string; nameAr: string; nameEn: string; active: boolean }
@@ -26,7 +27,7 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     if (!response.ok) throw new ApiError(response.status)
     return await response.json() as T
   }
-  async function write(path: string, method: 'POST' | 'PUT', names: OrganizationNames, signal?: AbortSignal): Promise<void> {
+  async function write(path: string, method: 'POST' | 'PUT', names: OrganizationNames | {active: boolean}, signal?: AbortSignal): Promise<void> {
     const token = await getToken()
     if (!token.trim()) throw new ApiError(401)
     const response = await fetch(path, {
@@ -54,7 +55,9 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
       write('/api/platform/organizations', 'POST', names, signal),
     updatePlatformOrganization: (id: string, names: OrganizationNames, signal?: AbortSignal) =>
       write('/api/platform/organizations/' + organizationId(id), 'PUT', names, signal),
-    platformOrganizations: (signal?: AbortSignal) => read<Organization[]>('/api/platform/organizations', signal),
+    setPlatformOrganizationStatus: (id: string, active: boolean, signal?: AbortSignal) =>
+      write('/api/platform/organizations/' + organizationId(id) + '/status', 'PUT', {active}, signal),
+    platformOrganizations: (signal?: AbortSignal) => read<PlatformOrganization[]>('/api/platform/organizations', signal),
     organizations: (signal?: AbortSignal) => read<Organization[]>('/api/organizations', signal),
     units: (tenant: string, signal?: AbortSignal) => read<Unit[]>(directory(tenant, 'units'), signal),
     jobTitles: (tenant: string, signal?: AbortSignal) => read<JobTitle[]>(directory(tenant, 'job-titles'), signal),

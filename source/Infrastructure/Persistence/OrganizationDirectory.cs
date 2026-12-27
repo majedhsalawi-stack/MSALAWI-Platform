@@ -22,7 +22,7 @@ public sealed class OrganizationDirectory(NpgsqlDataSource dataSource)
             JOIN role_assignments a ON a.tenant_id = m.tenant_id AND a.user_id = m.user_id
             JOIN role_permissions p ON p.tenant_id = a.tenant_id AND p.role_id = a.role_id
             WHERE u.issuer = @issuer AND u.subject = @subject
-              AND NOT u.suspended AND m.active AND a.active
+              AND o.active AND NOT u.suspended AND m.active AND a.active
               AND p.permission = 'organization.read'
             ORDER BY o.name_ar, o.id
             """);

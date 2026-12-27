@@ -17,6 +17,7 @@ public sealed class PostgresPermissionLookup(NpgsqlDataSource dataSource) : IPer
             SELECT EXISTS (
                 SELECT 1 FROM user_accounts u
                 JOIN organization_memberships m ON m.user_id = u.id
+                JOIN organizations o ON o.id = m.tenant_id AND o.active
                 JOIN role_assignments a ON a.tenant_id = m.tenant_id AND a.user_id = m.user_id
                 JOIN tenant_roles r ON r.tenant_id = a.tenant_id AND r.id = a.role_id
                 JOIN role_permissions p ON p.tenant_id = r.tenant_id AND p.role_id = r.id
