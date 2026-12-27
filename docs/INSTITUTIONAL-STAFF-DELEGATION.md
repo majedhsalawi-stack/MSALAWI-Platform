@@ -3,7 +3,8 @@
 The designated manager of an active institution can inspect, grant and revoke the fixed
 institutional staff reader role. The feature is restricted to existing, centrally registered,
 same-issuer accounts; the manager must obtain the exact opaque account ID from the central
-operator via an authorized channel. There is no central directory or account creation for a manager.
+operator via an authorized channel. The central account table exposes the delegation ID for
+active non-protected accounts only. There is no central directory or account creation for a manager.
 
 - GET /api/organizations/{tenantId}/staff checks the live manager designation, active membership,
   active organization and identity. It returns only assigned/revoked managed staff in that institution.

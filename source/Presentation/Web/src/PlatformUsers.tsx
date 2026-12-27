@@ -7,12 +7,12 @@ type Client = ReturnType<typeof createInstitutionalClient>
 type Snapshot = { client: Client; users: PlatformUser[]; capabilities: PlatformUserCapabilities }
 const noWrites = {canCreate:false,canSetStatus:false}
 const copy = {
-  ar: {title:'الإدارة المركزية — حسابات المستخدمين', subject:'معرّف الهوية لدى المزود (sub)', status:'الحالة', actions:'الإجراءات',
+  ar: {title:'الإدارة المركزية — حسابات المستخدمين', subject:'معرّف الهوية لدى المزود (sub)', accountId:'معرّف الحساب للتفويض', status:'الحالة', actions:'الإجراءات',
     active:'مفعّل', suspended:'معطّل', protected:'حساب محمي', register:'تسجيل مستخدم', verify:'تأكيد التحقق من المعرّف لدى مزود الهوية المعتمد', verified:'تم تأكيد المعرّف',
     hint:'يبدأ الحساب معطّلًا دون عضويات أو صلاحيات. لا تُنشئ هذه العملية حسابًا لدى مزود الهوية.',
     suspend:'تعطيل الحساب', enable:'تفعيل الحساب', suspendHint:'سيُرفض الوصول إلى بيانات المنصة في الطلبات التالية.', enableHint:'ستعود الصلاحيات الممنوحة سابقًا فقط.',
     confirm:'تأكيد', cancel:'إلغاء', saved:'تم تحديث الحساب', denied:'تم رفض العملية أو الحساب مسجل مسبقًا', error:'تعذر حفظ التغيير؛ تحقق من القائمة قبل المحاولة'},
-  en: {title:'Control center — user accounts', subject:'Provider subject (sub)', status:'Status', actions:'Actions',
+  en: {title:'Control center — user accounts', subject:'Provider subject (sub)', accountId:'Account ID for delegation', status:'Status', actions:'Actions',
     active:'Enabled', suspended:'Suspended', protected:'Protected account', register:'Register user', verify:'Confirm verified provider subject', verified:'Provider subject confirmed',
     hint:'The account starts suspended, with no memberships or permissions. This does not create an identity-provider account.',
     suspend:'Suspend account', enable:'Enable account', suspendHint:'Subsequent requests for platform data will be denied.', enableHint:'Only previously granted access will be restored.',
@@ -88,8 +88,8 @@ export function PlatformUsers({client,lang}:{client:Client;lang:'ar'|'en'}) {
       <div className="platform-directory-toolbar"><button className="language" type="submit" disabled={busy}>{t.confirm}</button>
       <button className="language" type="button" disabled={busy} onClick={cancel}>{t.cancel}</button></div>
     </form>}
-    <div className="table-wrap"><table><thead><tr><th scope="col">{t.subject}</th><th scope="col">{t.status}</th><th scope="col">{t.actions}</th></tr></thead>
-      <tbody>{users.map(user=><tr key={user.id}><td><bdi>{user.subject}</bdi></td><td>{user.suspended?t.suspended:t.active}</td><td>
+    <div className="table-wrap"><table><thead><tr><th scope="col">{t.subject}</th><th scope="col">{t.accountId}</th><th scope="col">{t.status}</th><th scope="col">{t.actions}</th></tr></thead>
+      <tbody>{users.map(user=><tr key={user.id}><td><bdi>{user.subject}</bdi></td><td>{!user.protected&&!user.suspended?<bdi data-testid={'delegation-id-'+user.id}>{user.id}</bdi>:'—'}</td><td>{user.suspended?t.suspended:t.active}</td><td>
         {user.protected?t.protected:capabilities.canSetStatus&&<button className="language" disabled={blocked} onClick={()=>{setPending(user);setFeedback(null)}}>{user.suspended?t.enable:t.suspend}</button>}
       </td></tr>)}</tbody></table></div>
   </section>
