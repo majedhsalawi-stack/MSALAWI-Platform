@@ -30,6 +30,8 @@ if (authenticationEnabled)
     builder.Services.AddScoped<OrganizationDirectory>();
     builder.Services.AddScoped<PlatformOrganizationDirectory>();
     builder.Services.AddScoped<PlatformOrganizationWriter>();
+    builder.Services.AddScoped<PlatformUserDirectory>();
+    builder.Services.AddScoped<PlatformUserWriter>();
     builder.Services.AddScoped<OrganizationUnitDirectory>();
     builder.Services.AddScoped<JobTitleDirectory>();
     builder.Services.AddScoped<PositionDirectory>();
@@ -105,6 +107,47 @@ if (authenticationEnabled)
             if (verified is null) return Results.Unauthorized();
             if (id == Guid.Empty || status.Active is null) return Results.BadRequest();
             return await writer.SetStatusAsync(verified, id, status.Active.Value, cancellationToken)
+                ? Results.NoContent() : Results.Forbid();
+        }).RequireAuthorization();
+    }
+
+    app.MapGet("/api/platform/users", async (
+        IVerifiedIdentityContext identity, PlatformUserDirectory directory, CancellationToken cancellationToken) =>
+    {
+        var verified = identity.GetIdentity();
+        if (verified is null) return Results.Unauthorized();
+        var users = await directory.ListAsync(verified, cancellationToken);
+        return users is null ? Results.Forbid() : Results.Ok(users);
+    }).RequireAuthorization();
+
+    if (builder.Configuration.GetValue<bool>("Platform:UserWritesEnabled"))
+    {
+        app.MapGet("/api/platform/users/capabilities", async (
+            IVerifiedIdentityContext identity, PlatformUserDirectory directory, CancellationToken cancellationToken) =>
+        {
+            var verified = identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            var capabilities = await directory.GetCapabilitiesAsync(verified, cancellationToken);
+            return capabilities is null ? Results.Forbid() : Results.Ok(capabilities);
+        }).RequireAuthorization();
+
+        app.MapPost("/api/platform/users", async (
+            RegisterUser input, IVerifiedIdentityContext identity, PlatformUserWriter writer, CancellationToken cancellationToken) =>
+        {
+            var verified = identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            if (!PlatformUserWriter.ValidSubject(input.Subject)) return Results.BadRequest();
+            var id = await writer.RegisterAsync(verified, input.Subject!, cancellationToken);
+            return id is null ? Results.Forbid() : Results.Json(new { id }, statusCode: 201);
+        }).RequireAuthorization();
+
+        app.MapPut("/api/platform/users/{id:guid}/status", async (
+            Guid id, UserStatus status, IVerifiedIdentityContext identity, PlatformUserWriter writer, CancellationToken cancellationToken) =>
+        {
+            var verified = identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            if (id == Guid.Empty || status.Suspended is null) return Results.BadRequest();
+            return await writer.SetStatusAsync(verified, id, status.Suspended.Value, cancellationToken)
                 ? Results.NoContent() : Results.Forbid();
         }).RequireAuthorization();
     }
@@ -191,3 +234,6 @@ internal sealed record OrganizationNames(string? NameAr, string? NameEn)
 }
 
 internal sealed record OrganizationStatus(bool? Active);
+
+internal sealed record RegisterUser(string? Subject);
+internal sealed record UserStatus(bool? Suspended);

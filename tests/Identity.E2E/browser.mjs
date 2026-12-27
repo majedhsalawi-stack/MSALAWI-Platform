@@ -90,6 +90,10 @@ try {
     const deniedStatus = await page.request.put(portal + '/api/platform/organizations/' + a + '/status',
       {headers:{authorization:authorizationHeader},data:{active:false}})
     assert.equal(deniedStatus.status(), 403)
+    const deniedUserDirectory = await page.request.get(portal + '/api/platform/users',{headers:{authorization:authorizationHeader}})
+    assert.equal(deniedUserDirectory.status(),403)
+    const deniedRegistration = await page.request.post(portal + '/api/platform/users',{headers:{authorization:authorizationHeader},data:{subject:'denied-registration'}})
+    assert.equal(deniedRegistration.status(),403)
     await logout(page)
     console.log('Member: real OIDC login, three tenant directories, cross-tenant denials and logout verified.')
   } finally { await memberContext.close() }
@@ -130,6 +134,41 @@ try {
       assert.equal((await changed).status(),204)
       await association.getByRole('cell',{name:nextLabel,exact:true}).waitFor({state:'visible'})
     }
+    const accounts = page.getByRole('heading',{name:'Control center — user accounts',exact:true})
+    await accounts.waitFor({state:'visible'})
+    const ownerRow = page.getByRole('row').filter({has:page.getByRole('cell',{name:'33333333-3333-4333-8333-333333333333',exact:true})})
+    await ownerRow.getByRole('cell',{name:'Protected account',exact:true}).waitFor({state:'visible'})
+    const protectedResponse = await page.request.put(portal + '/api/platform/users/33333333-3333-4333-8333-333333333333/status',
+      {headers:{authorization:authorizationHeader},data:{suspended:true}})
+    assert.equal(protectedResponse.status(),403)
+    const newSubject='99999999-9999-4999-8999-999999999999'
+    await page.getByRole('button',{name:'Register user',exact:true}).click()
+    const registration = page.getByRole('form',{name:'Register user',exact:true})
+    await registration.getByLabel('Provider subject (sub)',{exact:true}).fill(newSubject)
+    await registration.getByRole('checkbox').check()
+    const registered = page.waitForResponse(r=>r.url()===portal+'/api/platform/users'&&r.request().method()==='POST',{timeout})
+    await registration.getByRole('button',{name:'Confirm',exact:true}).click()
+    const registrationResponse=await registered
+    assert.equal(registrationResponse.status(),201)
+    const registeredId=(await registrationResponse.json()).id
+    async function accountChange(subject,id,button,nextLabel) {
+      const account=page.getByRole('row').filter({has:page.getByRole('cell',{name:subject,exact:true})})
+      await account.getByRole('button',{name:button,exact:true}).click()
+      const changed=page.waitForResponse(r=>r.url()===portal+'/api/platform/users/'+id+'/status'&&r.request().method()==='PUT',{timeout})
+      await page.getByRole('form',{name:button,exact:true}).getByRole('button',{name:'Confirm',exact:true}).click()
+      assert.equal((await changed).status(),204)
+      await account.getByRole('cell',{name:nextLabel,exact:true}).waitFor({state:'visible'})
+    }
+    await accountChange(newSubject,registeredId,'Enable account','Enabled')
+    // Real provider login for the newly registered and activated identity: no memberships/grants.
+    const newContext=await browser.newContext({ignoreHTTPSErrors:false})
+    try {
+      const fresh=await login(newContext,'pilot-unassigned','Synthetic-Unassigned-Only-1739!')
+      assert.deepEqual(await fresh.orgResponse.json(),[])
+      assert.equal(fresh.directory.status(),403)
+      assert.equal((await fresh.page.request.get(portal+'/api/platform/users',{headers:{authorization:fresh.authorizationHeader}})).status(),403)
+      await logout(fresh.page)
+    } finally { await newContext.close() }
     await statusChange('Deactivate','Inactive')
     // Authenticate a member while its organization is inactive, then reuse
     // that exact bearer ticket after reactivation without re-authentication.
@@ -148,6 +187,14 @@ try {
         {headers:{authorization:disabled.authorizationHeader}})
       assert.equal(restored.status(),200)
       assert.deepEqual((await restored.json()).map(unit => unit.nameEn),['Pilot Operations A'])
+      const memberId='44444444-4444-4444-8444-444444444444'
+      await accountChange(memberId,memberId,'Suspend account','Suspended')
+      const deniedAccount=await disabled.page.request.get(portal+'/api/organizations/'+a+'/units',{headers:{authorization:disabled.authorizationHeader}})
+      assert.equal(deniedAccount.status(),403)
+      await accountChange(memberId,memberId,'Enable account','Enabled')
+      const restoredAccount=await disabled.page.request.get(portal+'/api/organizations/'+a+'/units',{headers:{authorization:disabled.authorizationHeader}})
+      assert.equal(restoredAccount.status(),200)
+      console.log('Accounts: real registration and activation, protected owner, no implicit access, member suspension and same-token restoration verified.')
       await logout(disabled.page)
       console.log('Lifecycle: real browser confirmation, disabled tenant denial and same-token restoration verified.')
     } finally { await disabledContext.close() }

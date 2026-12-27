@@ -87,7 +87,8 @@ public sealed partial class PostgresPersistenceTests
                 INSERT INTO role_assignments (tenant_id,user_id,role_id) VALUES (@a,@u,@r);
                 INSERT INTO platform_permission_grants (user_id,permission) VALUES
                     (@u,'platform.organizations.read'),(@u,'platform.organizations.create'),
-                    (@u,'platform.organizations.update'),(@u,'platform.organizations.status');
+                    (@u,'platform.organizations.update'),(@u,'platform.organizations.status'),
+                    (@u,'platform.users.read'),(@u,'platform.users.create'),(@u,'platform.users.status');
                 """);
 
             using var rsa = RSA.Create(2048);
@@ -190,6 +191,15 @@ public sealed partial class PostgresPersistenceTests
                 Assert.Contains(response.StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed });
             }
 
+            await Expect(HttpStatusCode.OK, "/api/platform/users", valid);
+            await Expect(HttpStatusCode.Forbidden, "/api/platform/users", Token(Guid.NewGuid().ToString()));
+            using (var disabledUserWrite = new HttpRequestMessage(HttpMethod.Post, "/api/platform/users"))
+            {
+                disabledUserWrite.Headers.Authorization = new AuthenticationHeaderValue("Bearer", valid);
+                disabledUserWrite.Content = JsonContent.Create(new { subject = "disabled-route" });
+                using var response = await client.SendAsync(disabledUserWrite);
+                Assert.Contains(response.StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed });
+            }
             // Reuse the exact same token; permissions are checked in the database every time.
             await Execute("UPDATE platform_permission_grants SET active=false WHERE user_id=@u");
             await Expect(HttpStatusCode.Forbidden, platform, valid);
@@ -228,7 +238,10 @@ public sealed partial class PostgresPersistenceTests
             await Execute(writeScript.Replace("msalawi_runtime", runtimeRole, StringComparison.Ordinal));
             await Execute("UPDATE user_accounts SET suspended=false WHERE id=@u");
             using var writable = factory.WithWebHostBuilder(builder =>
-                builder.UseSetting("Platform:OrganizationWritesEnabled", "true"));
+                {
+                builder.UseSetting("Platform:OrganizationWritesEnabled", "true");
+                builder.UseSetting("Platform:UserWritesEnabled", "true");
+            });
             using var writeClient = writable.CreateClient(new WebApplicationFactoryClientOptions
             {
                 BaseAddress = new Uri("https://localhost"),
@@ -259,6 +272,118 @@ public sealed partial class PostgresPersistenceTests
                 Assert.True(json.RootElement.GetProperty("canCreate").GetBoolean());
                 Assert.True(json.RootElement.GetProperty("canUpdate").GetBoolean());
                 Assert.True(json.RootElement.GetProperty("canSetStatus").GetBoolean());
+            }
+            var userScript = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "runtime-platform-users.sql"));
+            await Execute(userScript.Replace("msalawi_runtime", runtimeRole, StringComparison.Ordinal));
+            const string users = "/api/platform/users";
+            async Task<HttpResponseMessage> UserRequest(HttpMethod method, string path, string? token, object? body = null)
+            {
+                using var request = new HttpRequestMessage(method,path);
+                if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer",token);
+                if (body is not null) request.Content = JsonContent.Create(body);
+                return await writeClient.SendAsync(request);
+            }
+            async Task UserExpect(HttpStatusCode expected, HttpMethod method, string path, string? token, object? body = null)
+            {
+                using var response = await UserRequest(method,path,token,body);
+                Assert.Equal(expected,response.StatusCode);
+            }
+            var newSubject = Guid.NewGuid().ToString();
+            await UserExpect(HttpStatusCode.Unauthorized,HttpMethod.Post,users,null,new { subject=newSubject });
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,users,Token(newSubject),new { subject=newSubject });
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Post,users,valid,new { subject=" invalid " });
+            await Execute("UPDATE platform_permission_grants SET active=false WHERE user_id=@u AND permission='platform.users.create'");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,users,valid,new { subject=newSubject });
+            await Execute("UPDATE platform_permission_grants SET active=true WHERE user_id=@u AND permission='platform.users.create'");
+            Guid target;
+            using (var registered = await UserRequest(HttpMethod.Post,users,valid,new { subject=newSubject }))
+            {
+                Assert.Equal(HttpStatusCode.Created,registered.StatusCode);
+                using var json = JsonDocument.Parse(await registered.Content.ReadAsStringAsync());
+                target=json.RootElement.GetProperty("id").GetGuid();
+            }
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,users,valid,new { subject=newSubject });
+            using (var listed=await UserRequest(HttpMethod.Get,users,valid))
+            {
+                Assert.Equal(HttpStatusCode.OK,listed.StatusCode);
+                using var json=JsonDocument.Parse(await listed.Content.ReadAsStringAsync());
+                var account=json.RootElement.EnumerateArray().Single(x=>x.GetProperty("id").GetGuid()==target);
+                Assert.True(account.GetProperty("suspended").GetBoolean());
+                Assert.False(account.GetProperty("protected").GetBoolean());
+            }
+            var targetPath=$"{users}/{target}/status";
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,$"{users}/{user}/status",valid,new { suspended=true });
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,targetPath,Token(newSubject),new { suspended=false });
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Put,targetPath,valid,new { missing=true });
+            await Execute("UPDATE platform_permission_grants SET active=false WHERE user_id=@u AND permission='platform.users.status'");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,targetPath,valid,new { suspended=false });
+            await Execute("UPDATE platform_permission_grants SET active=true WHERE user_id=@u AND permission='platform.users.status'");
+            // No privilege or membership is created by registration or global activation.
+            await using (var check = new NpgsqlCommand("""
+                SELECT (SELECT count(*) FROM public.platform_permission_grants WHERE user_id=@target)
+                     + (SELECT count(*) FROM public.organization_memberships WHERE user_id=@target)
+                """,admin))
+            {
+                check.Parameters.AddWithValue("target",target);
+                Assert.Equal(0L,(long)(await check.ExecuteScalarAsync())!);
+            }
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,targetPath,valid,new { suspended=false });
+            var targetToken=Token(newSubject);
+            await Expect(HttpStatusCode.Forbidden,accessA,targetToken);
+            // Migration-owner fixture only: tenant membership API is not exposed.
+            await Execute($"INSERT INTO organization_memberships (tenant_id,user_id) VALUES (@a,'{target}'); INSERT INTO role_assignments (tenant_id,user_id,role_id) VALUES (@a,'{target}',@r)");
+            await Expect(HttpStatusCode.NoContent,accessA,targetToken);
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,targetPath,valid,new { suspended=true });
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,targetPath,valid,new { suspended=true });
+            foreach (var resource in new[] { "access","units","job-titles","positions" })
+                await Expect(HttpStatusCode.Forbidden,$"/api/organizations/{tenantA.Value}/{resource}",targetToken);
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,targetPath,valid,new { suspended=false });
+            await Expect(HttpStatusCode.NoContent,accessA,targetToken);
+            await Expect(HttpStatusCode.Forbidden,accessB,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,users,targetToken);
+            // Forced journal failure must leave both the account and its access unchanged.
+            await Execute("""
+                CREATE FUNCTION test_http_reject_user_audit() RETURNS trigger LANGUAGE plpgsql AS $user_audit$
+                BEGIN RAISE EXCEPTION 'Injected user audit failure' USING ERRCODE='55000'; END;
+                $user_audit$;
+                CREATE TRIGGER test_http_user_audit_failure BEFORE INSERT ON public.platform_user_audit_events
+                    FOR EACH ROW EXECUTE FUNCTION test_http_reject_user_audit();
+                """);
+            try
+            {
+                await using var userSource=NpgsqlDataSource.Create(runtimeConnection);
+                var isolatedWriter=new PlatformUserWriter(userSource);
+                var isolatedActor=new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,user.ToString());
+                Assert.Equal("55000",(await Assert.ThrowsAsync<PostgresException>(()=>
+                    isolatedWriter.SetStatusAsync(isolatedActor,target,true,default))).SqlState);
+                Assert.Equal("55000",(await Assert.ThrowsAsync<PostgresException>(()=>
+                    isolatedWriter.RegisterAsync(isolatedActor,Guid.NewGuid().ToString(),default))).SqlState);
+                await Expect(HttpStatusCode.NoContent,accessA,targetToken);
+            }
+            finally
+            {
+                await Execute("DROP TRIGGER test_http_user_audit_failure ON public.platform_user_audit_events; DROP FUNCTION test_http_reject_user_audit();");
+            }
+            await using (var check = new NpgsqlCommand("""
+                SELECT action,old_suspended,new_suspended FROM public.platform_user_audit_events
+                WHERE target_id=@target AND actor_id=@actor ORDER BY occurred_at
+                """,admin))
+            {
+                check.Parameters.AddWithValue("target",target);check.Parameters.AddWithValue("actor",user);
+                await using var rows=await check.ExecuteReaderAsync();
+                Assert.True(await rows.ReadAsync());Assert.Equal("platform.user.registered",rows.GetString(0));
+                Assert.True(rows.IsDBNull(1));Assert.True(rows.GetBoolean(2));
+                foreach (var next in new[]{false,true,false})
+                {
+                    Assert.True(await rows.ReadAsync());Assert.Equal("platform.user.status_changed",rows.GetString(0));
+                    Assert.Equal(!next,rows.GetBoolean(1));Assert.Equal(next,rows.GetBoolean(2));
+                }
+                Assert.False(await rows.ReadAsync());
+            }
+            await using (var bootstrap = new NpgsqlCommand(
+                "SELECT public.bootstrap_platform_owner('https://example.invalid','forbidden',gen_random_uuid(),gen_random_uuid())",runtime))
+            {
+                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>bootstrap.ExecuteScalarAsync())).SqlState);
             }
             // Disable the actual member's tenant with the same already-issued JWT.
             var statusPath = $"{platform}/{tenantA.Value}/status";
@@ -351,6 +476,8 @@ public sealed partial class PostgresPersistenceTests
                 "INSERT INTO public.organizations (id,name_ar,name_en) VALUES (gen_random_uuid(),'x','x')",
                 "UPDATE public.organizations SET name_en='denied' WHERE false",
                 "UPDATE public.organizations SET active=false WHERE false",
+                "UPDATE public.user_accounts SET suspended=true WHERE false",
+                "DELETE FROM public.platform_user_audit_events WHERE false",
                 "DELETE FROM public.organizations WHERE false",
                 "INSERT INTO public.platform_audit_events (id,actor_id,organization_id,action) SELECT gen_random_uuid(),id,id,'platform.organization.created' FROM public.user_accounts WHERE false",
                 "UPDATE public.platform_permission_grants SET active=true WHERE false"
@@ -497,6 +624,9 @@ public sealed partial class PostgresPersistenceTests
             await Execute(privilegeScript.Replace("msalawi_runtime", runtimeRole, StringComparison.Ordinal));
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, (await Assert.ThrowsAsync<PostgresException>(() =>
                 writer.CreateAsync(actor, "اختبار", "Denied after reset", default))).SqlState);
+            var userWriter = new PlatformUserWriter(source);
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
+                userWriter.SetStatusAsync(actor,target,true,default))).SqlState);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, (await Assert.ThrowsAsync<PostgresException>(() =>
                 writer.SetStatusAsync(actor, tenantA.Value, false, default))).SqlState);
 

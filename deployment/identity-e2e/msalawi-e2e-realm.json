@@ -78,6 +78,23 @@
           "temporary": false
         }
       ]
+    },
+    {
+      "id": "99999999-9999-4999-8999-999999999999",
+      "username": "pilot-unassigned",
+      "firstName": "Synthetic",
+      "lastName": "Unassigned",
+      "email": "unassigned@example.invalid",
+      "emailVerified": true,
+      "enabled": true,
+      "requiredActions": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Synthetic-Unassigned-Only-1739!",
+          "temporary": false
+        }
+      ]
     }
   ]
 }
