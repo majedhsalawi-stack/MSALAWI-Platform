@@ -1045,6 +1045,8 @@ public sealed partial class PostgresPersistenceTests
             var apPath=$"/api/organizations/{tenantB.Value}/approval-workflow";
             var apPolicies=apPath+"/policies"; var apRequests=apPath+"/requests"; var apDelegations=apPath+"/delegations";
             await Expect(HttpStatusCode.NotFound,apPath,targetToken);
+            await Expect(HttpStatusCode.NotFound,apPath+"/monitoring",targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,apPath+"/monitoring",targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,apPath,targetToken);
             await Execute((await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"runtime-organization-approvals.sql")))
                 .Replace("msalawi_runtime",runtimeRole,StringComparison.Ordinal));
@@ -1080,6 +1082,38 @@ public sealed partial class PostgresPersistenceTests
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,apRequests,staffToken,RequestBody());
             var apRequest=await CreateWorkforce(apRequests,RequestBody());
             var apDecision=apRequests+"/"+apRequest+"/decision";
+            var monitorPath=apPath+"/monitoring";
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,monitorPath,valid);
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Get,monitorPath+"?offset=-1",targetToken);
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Get,monitorPath+"?scope=privileged",targetToken);
+            await Execute($"UPDATE organization_approval_requests SET created_at=clock_timestamp()-interval '25 hours' WHERE id='{apRequest}'");
+            async Task<JsonDocument> MonitorView(string token,string query="")
+            {
+                using var response=await UserRequest(HttpMethod.Get,monitorPath+query,token);
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                Assert.True(response.Headers.CacheControl?.NoStore??false);
+                return JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            }
+            using(var view=await MonitorView(apDelegateToken,"?scope=actionable&state=submitted&query=HTTP%20administrative"))
+            {
+                var row=Assert.Single(view.RootElement.GetProperty("rows").EnumerateArray());
+                Assert.Equal(apRequest,row.GetProperty("id").GetGuid());
+                Assert.True(row.GetProperty("overdue").GetBoolean());
+                Assert.True(row.GetProperty("canReview").GetBoolean());
+                Assert.True(row.GetProperty("ageHours").GetInt32()>=25);
+                Assert.Equal(1,view.RootElement.GetProperty("metrics").GetProperty("actionable").GetInt32());
+                Assert.Equal(24,view.RootElement.GetProperty("thresholdHours").GetInt32());
+            }
+            using(var view=await MonitorView(staffToken))
+            {
+                Assert.Empty(view.RootElement.GetProperty("rows").EnumerateArray());
+                Assert.Equal(0,view.RootElement.GetProperty("metrics").GetProperty("visibleTotal").GetInt32());
+            }
+            using(var view=await MonitorView(targetToken,"?scope=mine"))
+            {
+                Assert.Equal(1,view.RootElement.GetProperty("filteredTotal").GetInt32());
+                Assert.Equal(1,view.RootElement.GetProperty("metrics").GetProperty("overdue").GetInt32());
+            }
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,apDecision,targetToken,DecisionBody("reviewed",1));
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,apDecision,staffToken,DecisionBody("reviewed",1));
             await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,apDecision,profileToken,DecisionBody("approved",1));
@@ -1159,6 +1193,34 @@ public sealed partial class PostgresPersistenceTests
             {
                 await Execute("DROP TRIGGER test_http_approval_audit_failure ON organization_approval_audit_events; DROP FUNCTION test_http_reject_approval_audit();");
             }
+            // Pagination and literal search are exercised with synthetic aged queue fixtures.
+            using(var view=await MonitorView(targetToken,"?state=approved"))
+            {
+                var row=Assert.Single(view.RootElement.GetProperty("rows").EnumerateArray());
+                Assert.Equal(apRequest,row.GetProperty("id").GetGuid());
+                Assert.False(row.GetProperty("overdue").GetBoolean());
+                Assert.Equal(JsonValueKind.Null,row.GetProperty("ageHours").ValueKind);
+            }
+            await Execute($"""
+                INSERT INTO public.organization_approval_requests(tenant_id,id,policy_id,subject,details,state,requester_id,created_at)
+                SELECT @b,gen_random_uuid(),'{apPolicy}','Monitor fixture '||n,'Synthetic pagination fixture','submitted','{target}',
+                    clock_timestamp()-make_interval(hours=>26+n)
+                FROM generate_series(1,30) n
+                """);
+            using(var first=await MonitorView(staffToken,"?scope=actionable&state=submitted&query=Monitor%20fixture"))
+            using(var second=await MonitorView(staffToken,"?scope=actionable&state=submitted&query=Monitor%20fixture&offset=25"))
+            {
+                var firstRows=first.RootElement.GetProperty("rows").EnumerateArray().ToArray();
+                var secondRows=second.RootElement.GetProperty("rows").EnumerateArray().ToArray();
+                Assert.Equal(30,first.RootElement.GetProperty("filteredTotal").GetInt32());
+                Assert.Equal(25,firstRows.Length);
+                Assert.Equal(5,secondRows.Length);
+                Assert.Empty(firstRows.Select(x=>x.GetProperty("id").GetGuid()).Intersect(secondRows.Select(x=>x.GetProperty("id").GetGuid())));
+                Assert.All(firstRows,x=>Assert.True(x.GetProperty("overdue").GetBoolean()));
+                Assert.Equal(30,first.RootElement.GetProperty("metrics").GetProperty("actionable").GetInt32());
+            }
+            using(var literal=await MonitorView(staffToken,"?query=%25"))
+                Assert.Empty(literal.RootElement.GetProperty("rows").EnumerateArray());
             foreach(var table in new[]{"organization_approval_policies","organization_approval_delegations","organization_approval_requests","organization_approval_audit_events"})
             {
                 await using var denied=new NpgsqlCommand("SELECT count(*) FROM public."+table,runtime);
@@ -1180,6 +1242,7 @@ public sealed partial class PostgresPersistenceTests
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,profilePath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,governancePath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,apPath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,monitorPath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,apRequests,targetToken,RequestBody());
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,wfPath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,wfAssignment,targetToken,AssignmentBody(4,target));
@@ -1491,6 +1554,8 @@ public sealed partial class PostgresPersistenceTests
             var apReaderAfterReset=new OrganizationApprovalWorkflow(source);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
                 apReaderAfterReset.ReadAsync(new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject),tenantB.Value,default))).SqlState);
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
+                apReaderAfterReset.MonitorAsync(new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject),tenantB.Value,"all","all",null,0,default))).SqlState);
             var wfReaderAfterReset=new OrganizationWorkforceManagement(source);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
                 wfReaderAfterReset.ReadAsync(new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject),tenantB.Value,default))).SqlState);

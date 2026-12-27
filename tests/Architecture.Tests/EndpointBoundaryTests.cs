@@ -72,6 +72,7 @@ public sealed class EndpointBoundaryTests
     private static readonly string[] ApprovalWorkflowRoutes =
     [
         "GET /api/organizations/{tenantId:guid}/approval-workflow",
+        "GET /api/organizations/{tenantId:guid}/approval-workflow/monitoring",
         "POST /api/organizations/{tenantId:guid}/approval-workflow/policies",
         "PUT /api/organizations/{tenantId:guid}/approval-workflow/policies/{id:guid}/status",
         "POST /api/organizations/{tenantId:guid}/approval-workflow/delegations",

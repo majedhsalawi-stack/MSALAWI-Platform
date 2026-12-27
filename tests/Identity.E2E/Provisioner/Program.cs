@@ -32,7 +32,7 @@ await using (var db = new MsalawiDbContext(options, new UnresolvedTenantContext(
     if (db.Database.HasPendingModelChanges())
         throw new InvalidOperationException("Migration model changes are pending.");
     await db.Database.MigrateAsync();
-    if (!(await db.Database.GetAppliedMigrationsAsync()).Contains("20261227001800_InstitutionalApprovalWorkflow"))
+    if (!(await db.Database.GetAppliedMigrationsAsync()).Contains("20261227001900_ApprovalMonitoring"))
         throw new InvalidOperationException("Expected institutional migrations are missing.");
 }
 await using var admin = new NpgsqlConnection(connection);

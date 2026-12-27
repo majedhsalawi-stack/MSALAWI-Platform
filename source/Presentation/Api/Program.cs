@@ -369,6 +369,28 @@ if (authenticationEnabled)
                 return Results.Forbid();
             }
         }).RequireAuthorization();
+        app.MapGet("/api/organizations/{tenantId:guid}/approval-workflow/monitoring", async (
+            Guid tenantId,string? scope,string? state,string? query,int? offset,HttpContext http,
+            IVerifiedIdentityContext identity,OrganizationApprovalWorkflow workflow,CancellationToken cancellationToken) =>
+        {
+            http.Response.Headers.CacheControl="no-store";
+            var verified=identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            var requestedScope=scope??"all"; var requestedState=state??"all"; var requestedOffset=offset??0;
+            if (tenantId==Guid.Empty || requestedScope is not ("all" or "actionable" or "mine")
+                || requestedState is not ("all" or "submitted" or "reviewed" or "returned" or "approved" or "rejected")
+                || requestedOffset is <0 or >10000 || (query?.Length??0)>160)
+                return Results.BadRequest();
+            try
+            {
+                var result=await workflow.MonitorAsync(verified,tenantId,requestedScope,requestedState,query,requestedOffset,cancellationToken);
+                return result is null ? Results.Forbid() : Results.Content(result,"application/json");
+            }
+            catch(PostgresException error) when(error.SqlState==PostgresErrorCodes.InsufficientPrivilege)
+            {
+                return Results.Forbid();
+            }
+        }).RequireAuthorization();
         app.MapPost("/api/organizations/{tenantId:guid}/approval-workflow/policies", (
             Guid tenantId,ApprovalPolicyInput input,HttpContext http,IVerifiedIdentityContext identity,
             OrganizationApprovalWorkflow workflow,CancellationToken cancellationToken) =>

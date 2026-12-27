@@ -44,6 +44,9 @@ export interface ApprovalRequest extends ApprovalRequestInput {id:string;policyC
 export interface ApprovalDecisionInput {decision:ApprovalDecision;note:string;revision:number}
 export interface ApprovalEvent {id:string;policyId:string;requestId:string|null;delegationId:string|null;actorId:string|null;occurredAt:string;action:'policy_created'|'policy_status'|'delegated'|'revoked'|ApprovalState;before:Record<string,unknown>|null;after:Record<string,unknown>}
 export interface ApprovalSnapshot {snapshotAt:string;isManager:boolean;canWrite:boolean;requestLimit:number;eventLimit:number;requestTotal:number;policies:ApprovalPolicy[];positions:{id:string;code:string;assigneeId:string}[];candidates:{userId:string;subject:string}[];requests:ApprovalRequest[];delegations:ApprovalDelegation[];events:ApprovalEvent[]}
+export type ApprovalMonitorScope='all'|'actionable'|'mine'
+export interface ApprovalMonitorRow {id:string;policyCode:string;subject:string;details:string;state:ApprovalState;revision:number;createdAt:string;stageStartedAt:string|null;ageHours:number|null;overdue:boolean;canReview:boolean;canApprove:boolean;reviewNote:string|null;decisionNote:string|null}
+export interface ApprovalMonitorSnapshot {snapshotAt:string;isManager:boolean;canWrite:boolean;pageSize:number;offset:number;thresholdHours:number;filteredTotal:number;metrics:{visibleTotal:number;awaitingReview:number;awaitingApproval:number;approved:number;returned:number;rejected:number;overdue:number;actionable:number};rows:ApprovalMonitorRow[]}
 export class ApiError extends Error {
   constructor(public readonly status: number) { super('API request failed: ' + status) }
 }
@@ -90,6 +93,8 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
   function workforce(tenant:string) { return '/api/organizations/'+organizationId(tenant)+'/workforce-management' }
   function approvals(tenant:string){return '/api/organizations/'+organizationId(tenant)+'/approval-workflow'}
   return {
+    approvalMonitoring:(tenant:string,scope:ApprovalMonitorScope,state:'all'|ApprovalState,query:string,offset:number,signal?:AbortSignal)=>
+      read<ApprovalMonitorSnapshot>(approvals(tenant)+'/monitoring?'+new URLSearchParams({scope,state,query,offset:String(offset)}).toString(),signal),
     approvalWorkflow:(tenant:string,signal?:AbortSignal)=>read<ApprovalSnapshot>(approvals(tenant),signal),
     createApprovalPolicy:(tenant:string,input:ApprovalPolicyInput,signal?:AbortSignal)=>write(approvals(tenant)+'/policies','POST',input,signal),
     setApprovalPolicyStatus:(tenant:string,id:string,active:boolean,revision:number,signal?:AbortSignal)=>write(approvals(tenant)+'/policies/'+organizationId(id)+'/status','PUT',{active,revision},signal),
