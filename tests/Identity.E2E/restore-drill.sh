@@ -68,6 +68,7 @@ cmp -s "$work/source.fingerprints" "$work/restored.fingerprints" || {
 # deliberately excluded; FK definitions are compared instead.
 security_manifest() {
     psql -X -qAt -U "$migrator" -d "$1" -v ON_ERROR_STOP=1 <<'SQL'
+WITH manifest(entry) AS (
 SELECT format('schema|%s|%s|%s',n.nspname,pg_get_userbyid(n.nspowner),
     COALESCE((SELECT string_agg(format('%s:%s:%s:%s',a.grantee,a.grantor,a.privilege_type,a.is_grantable),',' ORDER BY a.grantee,a.grantor,a.privilege_type,a.is_grantable)
         FROM aclexplode(COALESCE(n.nspacl,acldefault('n',n.nspowner))) a),''))
@@ -95,13 +96,19 @@ SELECT format('policy|%s|%s|%s|%s|%s|%s|%s|%s',schemaname,tablename,policyname,p
 FROM pg_policies WHERE schemaname='public'
 UNION ALL
 SELECT format('index|%s|%s|%s',schemaname,indexname,indexdef) FROM pg_indexes WHERE schemaname='public'
-ORDER BY 1;
+
+)
+SELECT concat_ws('|',split_part(entry,'|',1),split_part(entry,'|',2),
+    CASE WHEN split_part(entry,'|',1) IN ('constraint','trigger','policy') THEN split_part(entry,'|',3) END,
+    encode(sha256(convert_to(entry,'UTF8')),'hex')) FROM manifest ORDER BY 1;
 SQL
 }
 security_manifest "$source_db" > "$work/source.security"
 security_manifest "$target_db" > "$work/restored.security"
 cmp -s "$work/source.security" "$work/restored.security" || {
-    echo 'Restored security or schema definitions differ.' >&2; exit 1;
+    echo 'Restored security or schema definitions differ (object identifiers and hashes only).' >&2
+    diff -u "$work/source.security" "$work/restored.security" >&2 || true
+    exit 1;
 }
 
 psql -X -q -U "$migrator" -d "$target_db" -v ON_ERROR_STOP=1 <<'SQL'
