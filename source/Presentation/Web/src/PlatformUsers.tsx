@@ -69,13 +69,13 @@ export function PlatformUsers({client,lang}:{client:Client;lang:'ar'|'en'}) {
   }
   const blocked=busy||registering||!!pending
   function cancel() {setRegistering(false);setPending(null);setSubject('');setVerified(false)}
-  return <section className="panel" dir={lang==='ar'?'rtl':'ltr'} lang={lang}>
-    <h2>{t.title}</h2>
+  return <section className="panel" role="region" aria-labelledby="platform-users-heading" dir={lang==='ar'?'rtl':'ltr'} lang={lang}>
+    <h2 id="platform-users-heading">{t.title}</h2>
     {capabilities.canCreate && <button className="language" disabled={blocked} onClick={()=>{setRegistering(true);setFeedback(null)}}>{t.register}</button>}
     {feedback && <p role={feedback==='saved'?'status':'alert'}>{t[feedback]}</p>}
     {registering && capabilities.canCreate && <form className="organization-editor" aria-label={t.register} onSubmit={mutate}>
       <p>{t.hint}</p><label>{t.subject}<input dir="ltr" value={subject} maxLength={255} required disabled={busy} onChange={e=>setSubject(e.target.value)}/></label>
-      <label><input type="checkbox" checked={verified} disabled={busy} onChange={e=>setVerified(e.target.checked)}/>{t.verify}</label>
+      <label className="identity-verification"><input type="checkbox" checked={verified} disabled={busy} onChange={e=>setVerified(e.target.checked)}/>{t.verify}</label>
       <div className="platform-directory-toolbar"><button className="language" type="submit" disabled={busy||!verified||!/^[!-~]{1,255}$/.test(subject)}>{t.confirm}</button>
       <button className="language" type="button" disabled={busy} onClick={cancel}>{t.cancel}</button></div>
     </form>}

@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+
+const portal = 'https://portal.msalawi.test:8443'
+const issuer = 'https://identity.msalawi.test:8443/realms/msalawi-e2e'
+const a = '11111111-1111-4111-8111-111111111111'
+const b = '22222222-2222-4222-8222-222222222222'
+const browser = await chromium.launch({ headless: true })
+const timeout = 35000
+let stage = 'account test startup'
+function checkpoint(value) { stage = value; console.log('[accounts] ' + value) }
+const deadline = setTimeout(() => {
+  console.error('[accounts] Hard deadline exceeded at: ' + stage)
+  process.exit(1)
+}, 150000)
+
+async function login(context, username, password) {
+  const page = await context.newPage()
+  page.setDefaultTimeout(timeout)
+  await page.goto(portal, { waitUntil: 'domcontentloaded' })
+  const authorization = page.waitForRequest(request =>
+    request.url().startsWith(issuer + '/protocol/openid-connect/auth?'), { timeout })
+  await page.getByRole('button', {name: 'تسجيل الدخول', exact: true}).click()
+  const parameters = new URL((await authorization).url()).searchParams
+  assert.equal(parameters.get('response_type'), 'code')
+  assert.equal(parameters.get('code_challenge_method'), 'S256')
+  assert.equal(Boolean(parameters.get('code_challenge')), true)
+  assert.equal(parameters.get('redirect_uri'), portal + '/auth/callback')
+  await page.locator('#username').fill(username)
+  await page.locator('#password').fill(password)
+  const organizations = page.waitForResponse(response =>
+    response.url() === portal + '/api/organizations' && response.request().method() === 'GET', { timeout })
+  const directory = page.waitForResponse(response =>
+    response.url() === portal + '/api/platform/organizations' && response.request().method() === 'GET', { timeout })
+  await page.locator('#kc-login').click()
+  await page.getByRole('button', {name: 'تسجيل الخروج', exact: true}).waitFor({state:'visible'})
+  assert.equal(new URL(page.url()).pathname, '/')
+  assert.equal(new URL(page.url()).search, '')
+  const orgResponse = await organizations
+  assert.equal(orgResponse.status(), 200)
+  const authorizationHeader = (await orgResponse.request().allHeaders()).authorization
+  // Test-only access token stays in memory. Never write it or headers to logs/artifacts.
+  assert.equal(Boolean(authorizationHeader?.startsWith('Bearer ')), true)
+  const token = authorizationHeader.slice(7)
+  const persisted = await page.evaluate(value =>
+    Object.values(sessionStorage).concat(Object.values(localStorage)).some(item => item.includes(value)), token)
+  assert.equal(persisted, false, 'Access token must not be persisted')
+  await page.getByRole('button', {name:'English', exact:true}).click()
+  return {page, authorizationHeader, directory: await directory, orgResponse}
+}
+
+async function logout(page) {
+  const endSession = page.waitForRequest(request =>
+    request.url().startsWith(issuer + '/protocol/openid-connect/logout'), { timeout })
+  await page.getByRole('button', {name:'Sign out', exact:true}).click()
+  await endSession
+  await page.waitForURL(url => url.origin === portal && url.pathname === '/', { timeout })
+  await page.getByRole('button', {name:'تسجيل الدخول', exact:true}).waitFor({state:'visible'})
+  const anonymous = await page.request.get(portal + '/api/organizations')
+  assert.equal(anonymous.status(), 401)
+}
+
+const ownerId = '33333333-3333-4333-8333-333333333333'
+const memberId = '44444444-4444-4444-8444-444444444444'
+const newSubject = '99999999-9999-4999-8999-999999999999'
+const usersPath = portal + '/api/platform/users'
+
+try {
+  const ownerContext = await browser.newContext({ignoreHTTPSErrors:false})
+  const memberContext = await browser.newContext({ignoreHTTPSErrors:false})
+  try {
+    checkpoint('member login and central-user denial')
+    const member = await login(memberContext,'pilot-member','Synthetic-Member-Only-1739!')
+    assert.equal(member.directory.status(),403)
+    assert.deepEqual((await member.orgResponse.json()).map(org=>org.id),[a])
+    const memberHeaders={authorization:member.authorizationHeader}
+    assert.equal((await member.page.request.get(usersPath,{headers:memberHeaders})).status(),403)
+    assert.equal((await member.page.request.post(usersPath,{headers:memberHeaders,data:{subject:'denied-registration'}})).status(),403)
+    assert.equal((await member.page.request.put(usersPath+'/'+memberId+'/status',{headers:memberHeaders,data:{suspended:true}})).status(),403)
+    assert.equal(await member.page.getByRole('heading',{name:'Control center — user accounts',exact:true}).count(),0)
+
+    checkpoint('owner login, user capabilities and protected account')
+    const owner=await login(ownerContext,'pilot-owner','Synthetic-Owner-Only-1739!')
+    assert.equal(owner.directory.status(),200)
+    assert.deepEqual(await owner.orgResponse.json(),[])
+    const page=owner.page
+    const ownerHeaders={authorization:owner.authorizationHeader}
+    const list=await page.request.get(usersPath,{headers:ownerHeaders})
+    assert.equal(list.status(),200)
+    const rows=await list.json()
+    assert.equal(rows.find(row=>row.id===ownerId)?.protected,true)
+    const caps=await page.request.get(usersPath+'/capabilities',{headers:ownerHeaders})
+    assert.equal(caps.status(),200)
+    assert.deepEqual(await caps.json(),{canCreate:true,canSetStatus:true})
+    const directory = page.getByRole('region',{name:'Control center — user accounts',exact:true})
+    await directory.waitFor({state:'visible'})
+    const accountRow=subject=>directory.getByRole('row').filter({has:page.getByRole('cell',{name:subject,exact:true})})
+    await accountRow(ownerId).getByRole('cell',{name:'Protected account',exact:true}).waitFor({state:'visible'})
+    assert.equal((await page.request.put(usersPath+'/'+ownerId+'/status',{headers:ownerHeaders,data:{suspended:true}})).status(),403)
+
+    checkpoint('register new local binding using the UI')
+    await directory.getByRole('button',{name:'Register user',exact:true}).click()
+    const registration=directory.getByRole('form',{name:'Register user',exact:true})
+    await registration.getByLabel('Provider subject (sub)',{exact:true}).fill(newSubject)
+    await registration.getByRole('checkbox',{name:'I verified the permanent subject with the trusted identity provider',exact:true}).check()
+    const [registered]=await Promise.all([
+      page.waitForResponse(r=>r.url()===usersPath&&r.request().method()==='POST',{timeout}),
+      registration.getByRole('button',{name:'Confirm',exact:true}).click()
+    ])
+    assert.equal(registered.status(),201)
+    const registeredId=(await registered.json()).id
+    assert.equal(typeof registeredId,'string')
+    await accountRow(newSubject).getByRole('cell',{name:'Suspended',exact:true}).waitFor({state:'visible'})
+
+    async function accountChange(subject,id,button,nextLabel) {
+      await accountRow(subject).getByRole('button',{name:button,exact:true}).click()
+      const confirmation=directory.getByRole('form',{name:button,exact:true})
+      const [changed]=await Promise.all([
+        page.waitForResponse(r=>r.url()===usersPath+'/'+id+'/status'&&r.request().method()==='PUT',{timeout}),
+        confirmation.getByRole('button',{name:'Confirm',exact:true}).click()
+      ])
+      assert.equal(changed.status(),204)
+      await accountRow(subject).getByRole('cell',{name:nextLabel,exact:true}).waitFor({state:'visible'})
+    }
+
+    checkpoint('activate new account without membership or grants')
+    await accountChange(newSubject,registeredId,'Enable account','Enabled')
+    const newContext=await browser.newContext({ignoreHTTPSErrors:false})
+    try {
+      const fresh=await login(newContext,'pilot-unassigned','Synthetic-Unassigned-Only-1739!')
+      assert.deepEqual(await fresh.orgResponse.json(),[])
+      assert.equal(fresh.directory.status(),403)
+      assert.equal((await fresh.page.request.get(usersPath,{headers:{authorization:fresh.authorizationHeader}})).status(),403)
+      assert.equal((await fresh.page.request.get(portal+'/api/organizations/'+a+'/units',{headers:{authorization:fresh.authorizationHeader}})).status(),403)
+      await logout(fresh.page)
+    } finally { await newContext.close() }
+
+    checkpoint('suspend existing member and restore same bearer ticket')
+    const unitPath=portal+'/api/organizations/'+a+'/units'
+    assert.equal((await member.page.request.get(unitPath,{headers:memberHeaders})).status(),200)
+    await accountChange(memberId,memberId,'Suspend account','Suspended')
+    assert.equal((await member.page.request.get(unitPath,{headers:memberHeaders})).status(),403)
+    await accountChange(memberId,memberId,'Enable account','Enabled')
+    assert.equal((await member.page.request.get(unitPath,{headers:memberHeaders})).status(),200)
+
+    checkpoint('logout and verify both sessions cleared')
+    await logout(member.page)
+    await logout(owner.page)
+    console.log('Accounts: real registration and activation, protected owner, no implicit access, member suspension and same-token restoration verified.')
+  } finally {
+    await memberContext.close()
+    await ownerContext.close()
+  }
+} catch (error) {
+  // Do not print request URLs, headers, tokens, screenshots or HTML from identity pages.
+  console.error('[accounts] Failed at: ' + stage + ' (' + (error?.name ?? 'Error') + ')')
+  process.exitCode=1
+} finally {
+  try { await browser.close() } finally { clearTimeout(deadline) }
+}

@@ -31,3 +31,13 @@ accounts cannot access any enabled tenant or central data route. Requests alread
 information already viewed cannot be retroactively withdrawn. Tenant assignment, account recovery,
 delegation, real provider and deployment remain separate gates. No production downgrade discarding
 audit history is supported. No real owner is initialized by this change.
+
+## Browser verification gate
+
+Organization and account browser workflows run independently, against the same disposable database,
+in separate browser processes. The organization checks retain all previous assertions; the account
+checks require direct read/capability access for the owner, member denial, confirmation in the UI,
+initial suspension, true provider login for the registered identity, no implicit membership, and
+same-token suspension/reactivation. Each scenario has a hard process deadline and named checkpoints
+that omit URLs, tokens and passwords. A timeout is a failure, not a passing test; database audit
+verification is required after both scenarios. No test bypasses TLS or authentication.

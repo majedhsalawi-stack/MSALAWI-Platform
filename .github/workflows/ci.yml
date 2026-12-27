@@ -204,9 +204,14 @@ jobs:
           mkdir -p "$HOME/.pki/nssdb"
           if [ ! -f "$HOME/.pki/nssdb/cert9.db" ]; then certutil -N -d "sql:$HOME/.pki/nssdb" --empty-password; fi
           certutil -A -d "sql:$HOME/.pki/nssdb" -n MSALAWI-Identity-Lab-CA -t "C,," -i "$MSALAWI_E2E_TLS_DIRECTORY/ca.crt"
-      - name: Exercise actual browser login, tenant isolation and logout
+      - name: Exercise real browser organization lifecycle and tenant isolation
+        timeout-minutes: 3
         working-directory: tests/Identity.E2E
-        run: NODE_EXTRA_CA_CERTS="$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" npm test
+        run: NODE_EXTRA_CA_CERTS="$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" timeout --kill-after=10s 160s npm test
+      - name: Exercise real browser account lifecycle and protected owner
+        timeout-minutes: 3
+        working-directory: tests/Identity.E2E
+        run: NODE_EXTRA_CA_CERTS="$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" timeout --kill-after=10s 160s npm run test:accounts
       - name: Verify browser mutations and immutable before-after audit
         run: |
           set -eu
