@@ -380,6 +380,8 @@ jobs:
           END;
           $verify$;
           SQL
+      - name: Rehearse isolated backup restoration and security integrity (synthetic only)
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres sh -s < tests/Identity.E2E/restore-drill.sh
       - name: Diagnostic account journal counts (synthetic lab only)
         if: failure()
         run: |
