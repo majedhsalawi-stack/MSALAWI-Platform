@@ -42,7 +42,7 @@ jobs:
           import xml.etree.ElementTree as ET
           counters = ET.parse(sys.argv[1]).getroot().find(".//{*}Counters")
           assert counters is not None, "Missing architecture test counters"
-          assert int(counters.attrib["executed"]) >= 67, "Architecture test discovery incomplete"
+          assert int(counters.attrib["executed"]) >= 131, "Architecture test discovery incomplete"
           assert int(counters.attrib["failed"]) == 0, "Architecture tests failed"
           PY
 
@@ -180,7 +180,7 @@ jobs:
       - name: Start disposable PostgreSQL
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --wait postgres
       - name: Migrate and seed synthetic institutions and restricted login
-        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql
+        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql deployment/database/runtime-organization-governance.sql
       - name: Build and start local OIDC lab
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --build
       - name: Verify trusted TLS and real discovery metadata
@@ -314,6 +314,12 @@ jobs:
                     AND role_id IN ('a0140000-0000-4000-8000-000000000014','b0140000-0000-4000-8000-000000000014') AND active)
                OR has_table_privilege('msalawi_runtime','public.organization_profile_audit_events','INSERT') THEN
               RAISE EXCEPTION 'Specialized profile journal or permission scope invalid';
+            END IF;
+            IF NOT has_function_privilege('msalawi_runtime','public.read_organization_governance(text,text,uuid,uuid,integer,integer)','EXECUTE')
+               OR has_table_privilege('msalawi_runtime','public.platform_manager_audit_events','SELECT')
+               OR has_table_privilege('msalawi_runtime','public.organization_staff_audit_events','SELECT')
+               OR has_table_privilege('msalawi_runtime','public.organization_profile_audit_events','SELECT') THEN
+              RAISE EXCEPTION 'Governance read privilege boundary invalid';
             END IF;
             IF EXISTS (SELECT 1 FROM public.organizations WHERE name_en='Denied member write') THEN
               RAISE EXCEPTION 'Denied member write persisted';

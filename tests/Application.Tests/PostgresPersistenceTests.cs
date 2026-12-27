@@ -51,6 +51,7 @@ public sealed partial class PostgresPersistenceTests
             Assert.Contains("20261227001200_InstitutionalManagerAssignment", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261227001300_InstitutionalStaffDelegation", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261227001400_InstitutionalRoleProfiles", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Contains("20261227001500_InstitutionalGovernanceRead", await db.Database.GetAppliedMigrationsAsync());
             await VerifyIdentityConstraints(connection);
             await VerifyRuntimePrivileges(connection);
             Assert.Contains("20261203000300_AuditAppendOnly", await db.Database.GetAppliedMigrationsAsync());

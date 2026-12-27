@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { OrganizationStaff } from './OrganizationStaff'
 import { OrganizationRoleProfiles } from './OrganizationRoleProfiles'
+import { OrganizationGovernance } from './OrganizationGovernance'
 import { createInstitutionalClient } from './institutionalApi'
 import { useOrganizations, useDirectory } from './useInstitutionalData'
 
@@ -45,6 +46,7 @@ export function InstitutionalWorkspace({client, lang}: {client: Client; lang: La
       <Directory client={client} tenant={tenant} resource={resource} lang={lang}/>
       <OrganizationStaff key={tenant} client={client} tenant={tenant} lang={lang}/>
       <OrganizationRoleProfiles key={"profiles-"+tenant} client={client} tenant={tenant} lang={lang}/>
+      <OrganizationGovernance key={"governance-"+tenant} client={client} tenant={tenant} lang={lang}/>
     </>}
   </section>
 }

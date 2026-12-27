@@ -245,6 +245,7 @@ public sealed partial class PostgresPersistenceTests
                 builder.UseSetting("Platform:ManagerWritesEnabled", "true");
                 builder.UseSetting("Organization:StaffWritesEnabled", "true");
                 builder.UseSetting("Organization:ProfileWritesEnabled", "true");
+                builder.UseSetting("Organization:GovernanceReadEnabled", "true");
             });
             using var writeClient = writable.CreateClient(new WebApplicationFactoryClientOptions
             {
@@ -545,6 +546,80 @@ public sealed partial class PostgresPersistenceTests
             {
                 await Execute("DROP TRIGGER test_http_staff_audit_failure ON organization_staff_audit_events; DROP FUNCTION test_http_reject_staff_audit();");
             }
+            // Governance reads: default off, independent EXECUTE grant, no direct journal reads.
+            var governancePath=$"/api/organizations/{tenantB.Value}/governance";
+            var governancePathA=$"/api/organizations/{tenantA.Value}/governance";
+            using (var disabledGovernance=new HttpRequestMessage(HttpMethod.Get,governancePath))
+            {
+                disabledGovernance.Headers.Authorization=new AuthenticationHeaderValue("Bearer",targetToken);
+                using var response=await client.SendAsync(disabledGovernance);
+                Assert.Contains(response.StatusCode,new[]{HttpStatusCode.NotFound,HttpStatusCode.MethodNotAllowed});
+            }
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,governancePath,targetToken);
+            var governanceScript=await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"runtime-organization-governance.sql"));
+            await Execute(governanceScript.Replace("msalawi_runtime",runtimeRole,StringComparison.Ordinal));
+            await UserExpect(HttpStatusCode.Unauthorized,HttpMethod.Get,governancePath,null);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,governancePath,valid);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,governancePath,staffToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,governancePathA,targetToken);
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Get,governancePath+"?memberOffset=-1",targetToken);
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Get,governancePath+"?eventOffset=10001",targetToken);
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Get,governancePath+"?memberId="+Guid.Empty,targetToken);
+            using (var noMutation=await UserRequest(HttpMethod.Put,governancePath,targetToken,new {active=true}))
+                Assert.Contains(noMutation.StatusCode,new[]{HttpStatusCode.NotFound,HttpStatusCode.MethodNotAllowed});
+            async Task<JsonDocument> GovernanceSnapshot(string query="")
+            {
+                using var response=await UserRequest(HttpMethod.Get,governancePath+query,targetToken);
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                Assert.True(response.Headers.CacheControl?.NoStore??false);
+                return JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            }
+            // Filtered snapshot does not expose central or foreign-issuer accounts.
+            using (var protectedView=await GovernanceSnapshot("?memberId="+user))
+            {
+                Assert.Empty(protectedView.RootElement.GetProperty("members").EnumerateArray());
+                Assert.Empty(protectedView.RootElement.GetProperty("events").EnumerateArray());
+            }
+            using (var foreignView=await GovernanceSnapshot("?memberId="+wrongIssuerStaff))
+            {
+                Assert.Empty(foreignView.RootElement.GetProperty("members").EnumerateArray());
+                Assert.Empty(foreignView.RootElement.GetProperty("events").EnumerateArray());
+            }
+            using (var managerView=await GovernanceSnapshot("?memberId="+target))
+            {
+                var managerRow=Assert.Single(managerView.RootElement.GetProperty("members").EnumerateArray());
+                Assert.True(managerRow.GetProperty("managerActive").GetBoolean());
+                var managerEvent=Assert.Single(managerView.RootElement.GetProperty("events").EnumerateArray());
+                Assert.Equal("manager",managerEvent.GetProperty("role").GetString());
+                Assert.Equal("central",managerEvent.GetProperty("actorScope").GetString());
+                Assert.Equal(JsonValueKind.Null,managerEvent.GetProperty("actorId").ValueKind);
+            }
+            using (var revokedView=await GovernanceSnapshot("?memberId="+staffId))
+            {
+                var memberRow=Assert.Single(revokedView.RootElement.GetProperty("members").EnumerateArray());
+                Assert.Equal(staffId,memberRow.GetProperty("userId").GetGuid());
+                Assert.True(memberRow.GetProperty("membershipActive").GetBoolean());
+                Assert.Empty(memberRow.GetProperty("effectivePermissions").EnumerateArray());
+                var oldRole=Assert.Single(memberRow.GetProperty("roles").EnumerateArray());
+                Assert.False(oldRole.GetProperty("active").GetBoolean());
+                var history=revokedView.RootElement.GetProperty("events").EnumerateArray().ToArray();
+                Assert.Collection(history,
+                    e=>{Assert.Equal("staff",e.GetProperty("role").GetString());Assert.False(e.GetProperty("newActive").GetBoolean());},
+                    e=>Assert.True(e.GetProperty("newActive").GetBoolean()),
+                    e=>Assert.False(e.GetProperty("newActive").GetBoolean()),
+                    e=>{Assert.True(e.GetProperty("newActive").GetBoolean());Assert.Equal(JsonValueKind.Null,e.GetProperty("oldActive").ValueKind);});
+                Assert.All(history,e=>{Assert.Equal(staffId,e.GetProperty("targetId").GetGuid());Assert.Equal(target,e.GetProperty("actorId").GetGuid());});
+            }
+            using (var eventPage=await GovernanceSnapshot("?memberId="+target+"&eventOffset=1"))
+            {
+                Assert.Equal(1,eventPage.RootElement.GetProperty("eventTotal").GetInt32());
+                Assert.Empty(eventPage.RootElement.GetProperty("events").EnumerateArray());
+            }
+            foreach(var auditTable in new[]{"platform_manager_audit_events","organization_staff_audit_events","organization_profile_audit_events"})
+            {
+                await using var directRead=new NpgsqlCommand("SELECT count(*) FROM public."+auditTable,runtime);
+                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>directRead.ExecuteScalarAsync())).SqlState);
+            }
             // Specialized profiles: the explicit catalog grants only the selected read capabilities.
             var profilePath=$"/api/organizations/{tenantB.Value}/role-profiles";
             var profilePathA=$"/api/organizations/{tenantA.Value}/role-profiles";
@@ -607,6 +682,32 @@ public sealed partial class PostgresPersistenceTests
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="workforce",active=true});
             await Expect(HttpStatusCode.OK,$"/api/organizations/{tenantB.Value}/job-titles",profileToken);
             await Expect(HttpStatusCode.OK,$"/api/organizations/{tenantB.Value}/positions",profileToken);
+            using (var effectiveView=await GovernanceSnapshot("?memberId="+profileId))
+            {
+                var row=Assert.Single(effectiveView.RootElement.GetProperty("members").EnumerateArray());
+                var permissions=row.GetProperty("effectivePermissions").EnumerateArray().Select(x=>x.GetString()).ToArray();
+                Assert.Equal(new[]{"organization.job_titles.read","organization.positions.read","organization.read","organization.units.read"},permissions);
+                Assert.False(row.GetProperty("accountSuspended").GetBoolean());
+                Assert.True(row.GetProperty("membershipActive").GetBoolean());
+            }
+            await Execute($"UPDATE user_accounts SET suspended=true WHERE id='{profileId}'");
+            using (var suspendedView=await GovernanceSnapshot("?memberId="+profileId))
+            {
+                var row=Assert.Single(suspendedView.RootElement.GetProperty("members").EnumerateArray());
+                Assert.True(row.GetProperty("accountSuspended").GetBoolean());
+                Assert.Empty(row.GetProperty("effectivePermissions").EnumerateArray());
+            }
+            await Expect(HttpStatusCode.Forbidden,accessB,profileToken);
+            await Execute($"UPDATE user_accounts SET suspended=false WHERE id='{profileId}'");
+            await Execute($"UPDATE organization_memberships SET active=false WHERE tenant_id=@b AND user_id='{profileId}'");
+            using (var inactiveView=await GovernanceSnapshot("?memberId="+profileId))
+            {
+                var row=Assert.Single(inactiveView.RootElement.GetProperty("members").EnumerateArray());
+                Assert.False(row.GetProperty("membershipActive").GetBoolean());
+                Assert.Empty(row.GetProperty("effectivePermissions").EnumerateArray());
+            }
+            await Expect(HttpStatusCode.Forbidden,accessB,profileToken);
+            await Execute($"UPDATE organization_memberships SET active=true WHERE tenant_id=@b AND user_id='{profileId}'");
             using (var profileView=await UserRequest(HttpMethod.Get,profilePath,targetToken))
             {
                 Assert.Equal(HttpStatusCode.OK,profileView.StatusCode);
@@ -618,6 +719,12 @@ public sealed partial class PostgresPersistenceTests
                     row=>{Assert.Equal("workforce",row.GetProperty("profile").GetString());Assert.Equal(profileId,row.GetProperty("userId").GetGuid());Assert.True(row.GetProperty("active").GetBoolean());});
             }
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="structure",active=false});
+            using (var partialView=await GovernanceSnapshot("?memberId="+profileId))
+            {
+                var row=Assert.Single(partialView.RootElement.GetProperty("members").EnumerateArray());
+                var permissions=row.GetProperty("effectivePermissions").EnumerateArray().Select(x=>x.GetString()).ToArray();
+                Assert.Equal(new[]{"organization.job_titles.read","organization.positions.read","organization.read"},permissions);
+            }
             await Expect(HttpStatusCode.Forbidden,$"/api/organizations/{tenantB.Value}/units",profileToken);
             await Expect(HttpStatusCode.OK,$"/api/organizations/{tenantB.Value}/job-titles",profileToken);
             await Expect(HttpStatusCode.OK,$"/api/organizations/{tenantB.Value}/positions",profileToken);
@@ -685,6 +792,38 @@ public sealed partial class PostgresPersistenceTests
             {
                 await Execute("DROP TRIGGER test_http_profile_audit_failure ON organization_profile_audit_events; DROP FUNCTION test_http_reject_profile_audit();");
             }
+            using (var finalView=await GovernanceSnapshot("?memberId="+profileId))
+            {
+                var row=Assert.Single(finalView.RootElement.GetProperty("members").EnumerateArray());
+                Assert.Empty(row.GetProperty("effectivePermissions").EnumerateArray());
+                Assert.Equal(4,finalView.RootElement.GetProperty("eventTotal").GetInt32());
+            }
+            // Page the tenant report; unrelated accounts never enter the member or history result.
+            await Execute("""
+                WITH candidates AS (SELECT gen_random_uuid() AS id FROM generate_series(1,28)),
+                added AS (INSERT INTO user_accounts(id,issuer,subject)
+                    SELECT id,@issuer,'gov-paging-'||id::text FROM candidates RETURNING id)
+                INSERT INTO organization_memberships(tenant_id,user_id) SELECT @b,id FROM added
+                """);
+            using (var firstPage=await GovernanceSnapshot())
+            using (var secondPage=await GovernanceSnapshot("?memberOffset=25"))
+            {
+                var firstMembers=firstPage.RootElement.GetProperty("members");
+                var secondMembers=secondPage.RootElement.GetProperty("members");
+                var total=firstPage.RootElement.GetProperty("memberTotal").GetInt32();
+                Assert.True(total>25);
+                Assert.Equal(total,secondPage.RootElement.GetProperty("memberTotal").GetInt32());
+                Assert.Equal(25,firstMembers.GetArrayLength());
+                Assert.Equal(total-25,secondMembers.GetArrayLength());
+                Assert.Empty(firstMembers.EnumerateArray().Select(x=>x.GetProperty("userId").GetGuid())
+                    .Intersect(secondMembers.EnumerateArray().Select(x=>x.GetProperty("userId").GetGuid())));
+            }
+            await Execute($"UPDATE user_accounts SET suspended=true WHERE id='{target}'");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,governancePath,targetToken);
+            await Execute($"UPDATE user_accounts SET suspended=false WHERE id='{target}'");
+            await Execute("UPDATE organizations SET active=false WHERE id=@b");
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,governancePath,targetToken);
+            await Execute("UPDATE organizations SET active=true WHERE id=@b");
             // Revocation remains available even when the organization is inactive.
             await Execute("UPDATE organizations SET active=false WHERE id=@b");
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,managerPath,valid,new { userId=target,active=false });
@@ -695,6 +834,7 @@ public sealed partial class PostgresPersistenceTests
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,staffPath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=true });
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,profilePath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,governancePath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="structure",active=true});
             await using(var journal=new NpgsqlCommand("""
                 SELECT old_active,new_active,membership_created FROM public.platform_manager_audit_events
@@ -998,6 +1138,10 @@ public sealed partial class PostgresPersistenceTests
             var userWriter = new PlatformUserWriter(source);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
                 userWriter.SetStatusAsync(actor,target,true,default))).SqlState);
+            var governanceReaderAfterReset=new OrganizationGovernanceReader(source);
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
+                governanceReaderAfterReset.ReadAsync(new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject),
+                    tenantB.Value,null,0,0,default))).SqlState);
             var profileWriterAfterReset=new OrganizationRoleProfileWriter(source);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
                 profileWriterAfterReset.SetAsync(new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject),

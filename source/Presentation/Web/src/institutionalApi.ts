@@ -3,6 +3,11 @@ export interface PlatformOrganization extends Organization { active: boolean }
 export interface PlatformCapabilities { canCreate: boolean; canUpdate: boolean; canSetStatus: boolean }
 export interface PlatformUser { id: string; subject: string; suspended: boolean; protected: boolean }
 export interface PlatformManagerState { userId: string|null; subject: string|null; occupied: boolean; canManage: boolean }
+export interface GovernanceRole { roleId: string; name: string; active: boolean }
+export interface GovernanceMember { userId: string; subject: string; accountSuspended: boolean; membershipActive: boolean; managerActive: boolean; roles: GovernanceRole[]; effectivePermissions: string[] }
+export interface GovernanceEvent { id: string; occurredAt: string; role: 'manager'|'staff'|'structure'|'workforce'; targetId: string; actorScope: 'central'|'local'; actorId: string|null; oldActive: boolean|null; newActive: boolean; membershipCreated: boolean }
+export interface GovernanceSnapshot { snapshotAt: string; pageSize: number; memberOffset: number; eventOffset: number; memberTotal: number; eventTotal: number; members: GovernanceMember[]; events: GovernanceEvent[] }
+
 export type RoleProfileKey = 'structure' | 'workforce'
 export interface OrganizationRoleProfile { key: RoleProfileKey; permissions: string[] }
 export interface OrganizationProfileAssignment { userId: string; subject: string; profile: RoleProfileKey; active: boolean; accountSuspended: boolean; membershipActive: boolean; canChange: boolean }
@@ -60,6 +65,11 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     return '/api/organizations/' + tenant + '/' + resource
   }
   return {
+    governance: (tenant: string, memberId: string, memberOffset: number, eventOffset: number, signal?: AbortSignal) => {
+      const query = new URLSearchParams({memberOffset:String(memberOffset),eventOffset:String(eventOffset)})
+      if(memberId)query.set('memberId',organizationId(memberId))
+      return read<GovernanceSnapshot>('/api/organizations/'+organizationId(tenant)+'/governance?'+query.toString(),signal)
+    },
     roleProfiles: (tenant: string, signal?: AbortSignal) => read<OrganizationProfileState>('/api/organizations/' + organizationId(tenant) + '/role-profiles', signal),
     setRoleProfile: (tenant: string, userId: string, profile: RoleProfileKey, active: boolean, signal?: AbortSignal) =>
       write('/api/organizations/' + organizationId(tenant) + '/role-profiles', 'PUT', {userId:organizationId(userId),profile,active}, signal),

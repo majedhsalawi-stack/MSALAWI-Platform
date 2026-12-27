@@ -38,6 +38,7 @@ if (authenticationEnabled)
     builder.Services.AddScoped<OrganizationStaffWriter>();
     builder.Services.AddScoped<OrganizationRoleProfileDirectory>();
     builder.Services.AddScoped<OrganizationRoleProfileWriter>();
+    builder.Services.AddScoped<OrganizationGovernanceReader>();
     builder.Services.AddScoped<OrganizationUnitDirectory>();
     builder.Services.AddScoped<JobTitleDirectory>();
     builder.Services.AddScoped<PositionDirectory>();
@@ -245,6 +246,31 @@ if (authenticationEnabled)
                     assignment.Active.Value,cancellationToken) ? Results.NoContent() : Results.Forbid();
             }
             catch (PostgresException error) when (error.SqlState==PostgresErrorCodes.InsufficientPrivilege)
+            {
+                return Results.Forbid();
+            }
+        }).RequireAuthorization();
+    }
+
+    if (builder.Configuration.GetValue<bool>("Organization:GovernanceReadEnabled"))
+    {
+        app.MapGet("/api/organizations/{tenantId:guid}/governance", async (
+            Guid tenantId, Guid? memberId, int? memberOffset, int? eventOffset, HttpContext http,
+            IVerifiedIdentityContext identity, OrganizationGovernanceReader reader, CancellationToken cancellationToken) =>
+        {
+            http.Response.Headers.CacheControl="no-store";
+            var verified=identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            var members=memberOffset??0;
+            var events=eventOffset??0;
+            if(tenantId==Guid.Empty || memberId==Guid.Empty || members is <0 or >10000 || events is <0 or >10000)
+                return Results.BadRequest();
+            try
+            {
+                var result=await reader.ReadAsync(verified,tenantId,memberId,members,events,cancellationToken);
+                return result is null ? Results.Forbid() : Results.Content(result,"application/json");
+            }
+            catch(PostgresException error) when(error.SqlState==PostgresErrorCodes.InsufficientPrivilege)
             {
                 return Results.Forbid();
             }

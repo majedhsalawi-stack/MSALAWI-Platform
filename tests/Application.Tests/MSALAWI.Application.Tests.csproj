@@ -15,6 +15,7 @@
     <None Include="../../deployment/database/runtime-platform-managers.sql" Link="runtime-platform-managers.sql" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../deployment/database/runtime-organization-staff.sql" Link="runtime-organization-staff.sql" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../deployment/database/runtime-organization-profiles.sql" Link="runtime-organization-profiles.sql" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../deployment/database/runtime-organization-governance.sql" Link="runtime-organization-governance.sql" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../source/Infrastructure/MSALAWI.Infrastructure.csproj" />
   </ItemGroup>
 </Project>
