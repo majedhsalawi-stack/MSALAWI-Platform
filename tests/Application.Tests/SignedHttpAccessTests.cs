@@ -248,6 +248,7 @@ public sealed partial class PostgresPersistenceTests
                 builder.UseSetting("Organization:GovernanceReadEnabled", "true");
                 builder.UseSetting("Organization:UnitManagementEnabled", "true");
                 builder.UseSetting("Organization:WorkforceManagementEnabled", "true");
+                builder.UseSetting("Organization:ApprovalWorkflowEnabled", "true");
             });
             using var writeClient = writable.CreateClient(new WebApplicationFactoryClientOptions
             {
@@ -1040,6 +1041,133 @@ public sealed partial class PostgresPersistenceTests
             await using(var denied=new NpgsqlCommand("UPDATE public.positions SET active=false",runtime))
                 Assert.Equal("42501",(await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteNonQueryAsync())).SqlState);
             await Assert.ThrowsAsync<PostgresException>(()=>Execute("DELETE FROM public.organization_workforce_audit_events WHERE false"));
+            // Approval policy, scoped time-limited delegation and three different actual actors.
+            var apPath=$"/api/organizations/{tenantB.Value}/approval-workflow";
+            var apPolicies=apPath+"/policies"; var apRequests=apPath+"/requests"; var apDelegations=apPath+"/delegations";
+            await Expect(HttpStatusCode.NotFound,apPath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,apPath,targetToken);
+            await Execute((await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"runtime-organization-approvals.sql")))
+                .Replace("msalawi_runtime",runtimeRole,StringComparison.Ordinal));
+            await UserExpect(HttpStatusCode.Unauthorized,HttpMethod.Get,apPath,null);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,apPath,valid);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,$"/api/organizations/{tenantA.Value}/approval-workflow",targetToken);
+            var apDelegate=Guid.NewGuid();
+            await Execute($"INSERT INTO user_accounts(id,issuer,subject) VALUES ('{apDelegate}',@issuer,'{apDelegate}')");
+            var apDelegateToken=Token(apDelegate.ToString());
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,staffPath,targetToken,new {userId=staffId,active=true});
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,staffPath,targetToken,new {userId=apDelegate,active=true});
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="workforce",active=true});
+            var apTitle=await CreateWorkforce(wfTitles,TitleBody(code:"HTTP-AP-TITLE"));
+            var apRequesterPosition=await CreateWorkforce(wfPositions,PositionBody(wfUnit,apTitle,code:"HTTP-AP-REQUEST"));
+            var apReviewerPosition=await CreateWorkforce(wfPositions,PositionBody(wfUnit,apTitle,code:"HTTP-AP-REVIEW"));
+            var apApproverPosition=await CreateWorkforce(wfPositions,PositionBody(wfUnit,apTitle,code:"HTTP-AP-APPROVE"));
+            foreach(var pair in new[]{(apRequesterPosition,target),(apReviewerPosition,staffId),(apApproverPosition,profileId)})
+                await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,wfPositions+"/"+pair.Item1+"/assignment",targetToken,AssignmentBody(1,pair.Item2));
+            object PolicyBody(Guid reviewer,string code="HTTP-AP-POLICY")=>new {code,nameAr="مسار تجريبي",nameEn="Approval policy",
+                requesterPositionId=apRequesterPosition,reviewerPositionId=reviewer,approverPositionId=apApproverPosition};
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,apPolicies,staffToken,PolicyBody(apReviewerPosition));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Post,apPolicies,targetToken,PolicyBody(apRequesterPosition));
+            var apPolicy=await CreateWorkforce(apPolicies,PolicyBody(apReviewerPosition));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Post,apPolicies,targetToken,PolicyBody(apReviewerPosition,"http-ap-policy"));
+            object DelegationBody(Guid member,int hours=1)=>new {policyId=apPolicy,stage="review",delegateId=member,hours};
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Post,apDelegations,targetToken,DelegationBody(apDelegate,169));
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,apDelegations,targetToken,DelegationBody(user));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Post,apDelegations,targetToken,DelegationBody(target));
+            var apDelegation=await CreateWorkforce(apDelegations,DelegationBody(apDelegate));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Post,apDelegations,targetToken,DelegationBody(apDelegate));
+            object RequestBody(string subject="HTTP administrative request")=>new {policyId=apPolicy,subject,details="Synthetic process only"};
+            object DecisionBody(string decision,int revision,string note="")=>new {decision,revision,note};
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,apRequests,staffToken,RequestBody());
+            var apRequest=await CreateWorkforce(apRequests,RequestBody());
+            var apDecision=apRequests+"/"+apRequest+"/decision";
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,apDecision,targetToken,DecisionBody("reviewed",1));
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,apDecision,staffToken,DecisionBody("reviewed",1));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,apDecision,profileToken,DecisionBody("approved",1));
+            async Task<JsonDocument> ApprovalView(string token)
+            {
+                using var response=await UserRequest(HttpMethod.Get,apPath,token);
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                Assert.True(response.Headers.CacheControl?.NoStore??false);
+                return JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            }
+            using(var view=await ApprovalView(apDelegateToken))
+            {
+                Assert.False(view.RootElement.GetProperty("isManager").GetBoolean());
+                Assert.Empty(view.RootElement.GetProperty("positions").EnumerateArray());
+                Assert.Empty(view.RootElement.GetProperty("events").EnumerateArray());
+                var row=Assert.Single(view.RootElement.GetProperty("requests").EnumerateArray());
+                Assert.True(row.GetProperty("canReview").GetBoolean());
+            }
+            using(var view=await ApprovalView(staffToken))
+                Assert.Empty(view.RootElement.GetProperty("requests").EnumerateArray());
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,apDecision,apDelegateToken,DecisionBody("reviewed",1,"Reviewed"));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,apDecision,apDelegateToken,DecisionBody("reviewed",1));
+            // Even if the reviewer later occupies the approval position, the same actor cannot approve.
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,wfPositions+"/"+apApproverPosition+"/assignment",targetToken,AssignmentBody(2,null));
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,wfPositions+"/"+apApproverPosition+"/assignment",targetToken,AssignmentBody(3,apDelegate));
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,apDecision,apDelegateToken,DecisionBody("approved",2));
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,wfPositions+"/"+apApproverPosition+"/assignment",targetToken,AssignmentBody(4,null));
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,wfPositions+"/"+apApproverPosition+"/assignment",targetToken,AssignmentBody(5,profileId));
+            var apDecisions=await Task.WhenAll(UserRequest(HttpMethod.Put,apDecision,profileToken,DecisionBody("approved",2,"Approved A")),
+                UserRequest(HttpMethod.Put,apDecision,profileToken,DecisionBody("approved",2,"Approved B")));
+            Assert.Single(apDecisions,x=>x.StatusCode==HttpStatusCode.NoContent);
+            Assert.Single(apDecisions,x=>x.StatusCode==HttpStatusCode.Conflict);
+            foreach(var response in apDecisions)response.Dispose();
+            using(var view=await ApprovalView(targetToken))
+            {
+                var row=Assert.Single(view.RootElement.GetProperty("requests").EnumerateArray());
+                Assert.Equal("approved",row.GetProperty("state").GetString());
+                Assert.Equal(3,row.GetProperty("revision").GetInt32());
+                Assert.Equal(target,row.GetProperty("requesterId").GetGuid());
+                Assert.Equal(apDelegate,row.GetProperty("reviewerId").GetGuid());
+                Assert.Equal(profileId,row.GetProperty("approverId").GetGuid());
+            }
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,apDelegations+"/"+apDelegation+"/revoke",targetToken);
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,apDelegations+"/"+apDelegation+"/revoke",targetToken);
+            var expiredDelegation=await CreateWorkforce(apDelegations,DelegationBody(apDelegate));
+            // Synthetic clock fixture: the expired grant remains in the ledger but cannot act.
+            await Execute($"UPDATE organization_approval_delegations SET starts_at=clock_timestamp()-interval '2 hours',ends_at=clock_timestamp()-interval '1 hour' WHERE id='{expiredDelegation}'");
+            var returnedRequest=await CreateWorkforce(apRequests,RequestBody("HTTP returned request"));
+            var returnedDecision=apRequests+"/"+returnedRequest+"/decision";
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,returnedDecision,apDelegateToken,DecisionBody("reviewed",1));
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,apPolicies+"/"+apPolicy+"/status",targetToken,new {active=false,revision=1});
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,apRequests,targetToken,RequestBody("Denied after stop"));
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Put,returnedDecision,staffToken,DecisionBody("returned",1));
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,returnedDecision,staffToken,DecisionBody("returned",1,"Missing administrative information"));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,returnedDecision,profileToken,DecisionBody("approved",2));
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,apPolicies+"/"+apPolicy+"/status",targetToken,new {active=true,revision=2});
+            await Execute("""
+                CREATE FUNCTION test_http_reject_approval_audit() RETURNS trigger LANGUAGE plpgsql AS $ap_audit$
+                BEGIN RAISE EXCEPTION 'Injected approval audit failure' USING ERRCODE='55000'; END;
+                $ap_audit$;
+                CREATE TRIGGER test_http_approval_audit_failure BEFORE INSERT ON organization_approval_audit_events
+                    FOR EACH ROW EXECUTE FUNCTION test_http_reject_approval_audit();
+                """);
+            try
+            {
+                await using var apSource=NpgsqlDataSource.Create(runtimeConnection);
+                var apWorkflow=new OrganizationApprovalWorkflow(apSource);
+                var apActor=new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject);
+                var apRollback=Guid.NewGuid();
+                Assert.Equal("55000",(await Assert.ThrowsAsync<PostgresException>(()=>apWorkflow.ApplyAsync(apActor,tenantB.Value,"submit",
+                    apRollback,null,RequestBody("Rollback request"),default))).SqlState);
+                using var view=await ApprovalView(targetToken);
+                Assert.DoesNotContain(view.RootElement.GetProperty("requests").EnumerateArray(),r=>r.GetProperty("id").GetGuid()==apRollback);
+                Assert.Equal(11,view.RootElement.GetProperty("events").GetArrayLength());
+            }
+            finally
+            {
+                await Execute("DROP TRIGGER test_http_approval_audit_failure ON organization_approval_audit_events; DROP FUNCTION test_http_reject_approval_audit();");
+            }
+            foreach(var table in new[]{"organization_approval_policies","organization_approval_delegations","organization_approval_requests","organization_approval_audit_events"})
+            {
+                await using var denied=new NpgsqlCommand("SELECT count(*) FROM public."+table,runtime);
+                Assert.Equal("42501",(await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteScalarAsync())).SqlState);
+            }
+            await Assert.ThrowsAsync<PostgresException>(()=>Execute("DELETE FROM public.organization_approval_audit_events WHERE false"));
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,staffPath,targetToken,new {userId=staffId,active=false});
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,staffPath,targetToken,new {userId=apDelegate,active=false});
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,profilePath,targetToken,new {userId=profileId,profile="workforce",active=false});
             // Revocation remains available even when the organization is inactive.
             await Execute("UPDATE organizations SET active=false WHERE id=@b");
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,managerPath,valid,new { userId=target,active=false });
@@ -1051,6 +1179,8 @@ public sealed partial class PostgresPersistenceTests
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,staffPath,targetToken,new { userId=staffId,active=true });
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,profilePath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,governancePath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,apPath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,apRequests,targetToken,RequestBody());
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,wfPath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,wfAssignment,targetToken,AssignmentBody(4,target));
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,unitPath,targetToken);
@@ -1358,6 +1488,9 @@ public sealed partial class PostgresPersistenceTests
             var userWriter = new PlatformUserWriter(source);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
                 userWriter.SetStatusAsync(actor,target,true,default))).SqlState);
+            var apReaderAfterReset=new OrganizationApprovalWorkflow(source);
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
+                apReaderAfterReset.ReadAsync(new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject),tenantB.Value,default))).SqlState);
             var wfReaderAfterReset=new OrganizationWorkforceManagement(source);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,(await Assert.ThrowsAsync<PostgresException>(()=>
                 wfReaderAfterReset.ReadAsync(new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject),tenantB.Value,default))).SqlState);

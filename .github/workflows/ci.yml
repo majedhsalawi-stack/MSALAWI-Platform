@@ -42,7 +42,7 @@ jobs:
           import xml.etree.ElementTree as ET
           counters = ET.parse(sys.argv[1]).getroot().find(".//{*}Counters")
           assert counters is not None, "Missing architecture test counters"
-          assert int(counters.attrib["executed"]) >= 515, "Architecture test discovery incomplete"
+          assert int(counters.attrib["executed"]) >= 1027, "Architecture test discovery incomplete"
           assert int(counters.attrib["failed"]) == 0, "Architecture tests failed"
           PY
 
@@ -180,7 +180,7 @@ jobs:
       - name: Start disposable PostgreSQL
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --wait postgres
       - name: Migrate and seed synthetic institutions and restricted login
-        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql deployment/database/runtime-organization-governance.sql deployment/database/runtime-organization-unit-management.sql deployment/database/runtime-organization-workforce.sql
+        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql deployment/database/runtime-organization-governance.sql deployment/database/runtime-organization-unit-management.sql deployment/database/runtime-organization-workforce.sql deployment/database/runtime-organization-approvals.sql
       - name: Build and start local OIDC lab
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --build
       - name: Verify trusted TLS and real discovery metadata
@@ -339,11 +339,11 @@ jobs:
                 WHERE p.tenant_id='22222222-2222-4222-8222-222222222222' AND p.code='PILOT-WF-POS'
                 AND t.code='PILOT-WF-TITLE' AND t.grade='P2' AND t.revision=3 AND p.revision=4 AND NOT p.active AND NOT t.active
                 AND u.code='PILOT-B-OPS')
-               OR (SELECT count(*) FROM public.organization_workforce_audit_events WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>7
+               OR (SELECT count(*) FROM public.organization_workforce_audit_events WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>13
                OR (SELECT count(*) FROM public.organization_workforce_audit_events WHERE action='assigned'
-                AND before_state->>'assigned'='false' AND after_state->>'assigned'='true')<>1
+                AND before_state->>'assigned'='false' AND after_state->>'assigned'='true')<>4
                OR (SELECT count(*) FROM public.organization_workforce_audit_events WHERE action='released'
-                AND before_state->>'assigned'='true' AND after_state->>'assigned'='false')<>1
+                AND before_state->>'assigned'='true' AND after_state->>'assigned'='false')<>4
                OR EXISTS(SELECT 1 FROM public.organization_position_occupancies)
                OR has_table_privilege('msalawi_runtime','public.organization_position_occupancies','SELECT')
                OR has_table_privilege('msalawi_runtime','public.organization_position_occupancies','INSERT')
@@ -352,6 +352,21 @@ jobs:
                OR has_table_privilege('msalawi_runtime','public.positions','UPDATE')
                OR has_table_privilege('msalawi_runtime','public.job_titles','UPDATE') THEN
               RAISE EXCEPTION 'Workforce persistence, occupancy, audit or privilege boundary invalid';
+            END IF;
+            IF NOT EXISTS(SELECT 1 FROM public.organization_approval_requests r
+                JOIN public.organization_approval_policies p ON p.tenant_id=r.tenant_id AND p.id=r.policy_id
+                JOIN public.user_accounts u ON u.id=r.requester_id
+                WHERE r.tenant_id='22222222-2222-4222-8222-222222222222' AND p.code='PILOT-APPROVAL' AND NOT p.active
+                AND r.state='approved' AND r.revision=3 AND u.subject='99999999-9999-4999-8999-999999999999'
+                AND r.reviewer_id='a1800000-0000-4000-8000-000000000003' AND r.approver_id='a1800000-0000-4000-8000-000000000002')
+                OR (SELECT count(*) FROM public.organization_approval_audit_events WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>7
+                OR NOT EXISTS(SELECT 1 FROM public.organization_approval_delegations WHERE revoked_at IS NOT NULL
+                    AND principal_id='a1800000-0000-4000-8000-000000000001' AND delegate_id='a1800000-0000-4000-8000-000000000003')
+                OR has_table_privilege('msalawi_runtime','public.organization_approval_requests','SELECT')
+                OR has_table_privilege('msalawi_runtime','public.organization_approval_policies','UPDATE')
+                OR has_table_privilege('msalawi_runtime','public.organization_approval_delegations','SELECT')
+                OR has_table_privilege('msalawi_runtime','public.organization_approval_audit_events','SELECT') THEN
+              RAISE EXCEPTION 'Approval workflow persistence, separation or privilege boundary invalid';
             END IF;
             IF EXISTS (SELECT 1 FROM public.organizations WHERE name_en='Denied member write') THEN
               RAISE EXCEPTION 'Denied member write persisted';

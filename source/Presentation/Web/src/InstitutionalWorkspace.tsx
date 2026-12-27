@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { OrganizationStaff } from './OrganizationStaff'
 import { OrganizationRoleProfiles } from './OrganizationRoleProfiles'
 import { OrganizationUnitManager } from './OrganizationUnitManager'
+import { OrganizationApprovalWorkflow } from './OrganizationApprovalWorkflow'
 import { OrganizationWorkforceManager } from './OrganizationWorkforceManager'
 import { OrganizationGovernance } from './OrganizationGovernance'
 import { createInstitutionalClient } from './institutionalApi'
@@ -49,6 +50,7 @@ export function InstitutionalWorkspace({client, lang}: {client: Client; lang: La
       <Directory key={tenant+':'+directoryRevision} client={client} tenant={tenant} resource={resource} lang={lang}/>
       <OrganizationUnitManager key={"units-"+tenant} client={client} tenant={tenant} lang={lang} onChanged={()=>setDirectoryRevision(v=>v+1)}/>
       <OrganizationWorkforceManager key={"workforce-"+tenant} client={client} tenant={tenant} lang={lang} refreshKey={directoryRevision} onChanged={()=>setDirectoryRevision(v=>v+1)}/>
+      <OrganizationApprovalWorkflow key={"approvals-"+tenant} client={client} tenant={tenant} lang={lang} refreshKey={directoryRevision}/>
       <OrganizationStaff key={tenant} client={client} tenant={tenant} lang={lang}/>
       <OrganizationRoleProfiles key={"profiles-"+tenant} client={client} tenant={tenant} lang={lang}/>
       <OrganizationGovernance key={"governance-"+tenant} client={client} tenant={tenant} lang={lang}/>

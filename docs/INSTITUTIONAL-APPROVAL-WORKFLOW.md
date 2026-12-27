@@ -1,0 +1,12 @@
+# Institutional approval workflow — phase 18
+
+This phase introduces a controlled administrative workflow, not a real financial, clinical or legal approval.
+
+- A designated local manager creates a named bilingual policy with three distinct currently occupied eligible positions (requester, reviewer, approver). The role mapping is immutable; use a new policy for a changed matrix. Stop/resume uses optimistic revision and only affects new submissions. Pending requests continue on their original policy.
+- Submit → review → approve. Review can instead return; approval can reject. Return/reject require a reason; both are terminal (a new request can be submitted). There is no automatic financial, employment or operational side effect. Actual actors must be distinct even if position occupancy changes.
+- Immediate, exclusive temporary delegation for review or approval only, limited to one policy and stage, 1–168 hours. The original incumbent and position revision must still match, and delegate must remain eligible. Expiration, revocation, ineligibility or changed position revision causes delegation to stop; when the principal remains eligible authority reverts to that principal. No platform or general tenant permission is granted. Conflicting and overlapping delegations are rejected.
+- Each write is serialized on the shared tenant advisory lock and uses verified identity and live local eligibility. Decision transitions require matching revision. Audit and mutation share the same transaction. No direct runtime access to policy, request, delegation or journal tables. Append-only journal records actor, policy/entity, action, prior/new state. No hard deletion route.
+- Manager sees matrix, delegations and recent history; other eligible members see only their own or actionable requests (plus prior participants), with no management roster/history. Latest 50 visible requests (actionable first), 50 delegations, 25 audit events and 100 candidate suggestions; eligible member IDs can be entered directly. Full pagination/export, notifications, flexible multi-stage workflows and production review are deferred.
+- Independent opt-in: Organization:ApprovalWorkflowEnabled (false by default), migration 018, and deployment/database/runtime-organization-approvals.sql. Baseline revokes access. Synthetic data only; no real OIDC provider or production deployment.
+
+Validation: restricted signed HTTP, configuration matrix, real OIDC browser with distinct actors, independent SQL persistence checks.

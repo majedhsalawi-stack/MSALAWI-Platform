@@ -95,6 +95,57 @@
           "temporary": false
         }
       ]
+    },
+    {
+      "id": "a1800000-0000-4000-8000-000000000001",
+      "username": "pilot-approval-reviewer",
+      "firstName": "Synthetic",
+      "lastName": "Approval reviewer",
+      "email": "approval-reviewer@example.invalid",
+      "emailVerified": true,
+      "enabled": true,
+      "requiredActions": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Synthetic-Approval-reviewer-Only-1739!",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "a1800000-0000-4000-8000-000000000002",
+      "username": "pilot-approval-approver",
+      "firstName": "Synthetic",
+      "lastName": "Approval approver",
+      "email": "approval-approver@example.invalid",
+      "emailVerified": true,
+      "enabled": true,
+      "requiredActions": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Synthetic-Approval-approver-Only-1739!",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "a1800000-0000-4000-8000-000000000003",
+      "username": "pilot-approval-delegate",
+      "firstName": "Synthetic",
+      "lastName": "Approval delegate",
+      "email": "approval-delegate@example.invalid",
+      "emailVerified": true,
+      "enabled": true,
+      "requiredActions": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Synthetic-Approval-delegate-Only-1739!",
+          "temporary": false
+        }
+      ]
     }
   ]
 }

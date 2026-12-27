@@ -33,6 +33,17 @@ export interface WorkforceAssignmentInput { assigneeId: string|null; assigned: b
 export interface WorkforceEvent { id: string; entity: 'title'|'position'; entityId: string; actorId: string|null; action: 'created'|'updated'|'assigned'|'released'; occurredAt: string; before: WorkforceTitle|Omit<WorkforcePosition,'occupancy'>|null; after: WorkforceTitle|Omit<WorkforcePosition,'occupancy'> }
 export interface WorkforceSnapshot { snapshotAt: string; canManage: boolean; eventLimit: number; candidateLimit: number; candidateTotal: number; candidates: {userId:string;subject:string}[]; units: Pick<Unit,'id'|'code'|'nameAr'|'nameEn'|'active'>[]; titles: WorkforceTitle[]; positions: WorkforcePosition[]; events: WorkforceEvent[] }
 
+export type ApprovalState='submitted'|'reviewed'|'returned'|'approved'|'rejected'
+export type ApprovalDecision=Exclude<ApprovalState,'submitted'>
+export interface ApprovalPolicyInput {code:string;nameAr:string;nameEn:string;requesterPositionId:string;reviewerPositionId:string;approverPositionId:string}
+export interface ApprovalPolicy extends ApprovalPolicyInput {id:string;active:boolean;revision:number;ready:boolean;canSubmit:boolean}
+export interface ApprovalDelegationInput {policyId:string;stage:'review'|'approve';delegateId:string;hours:number}
+export interface ApprovalDelegation {id:string;policyId:string;stage:'review'|'approve';principalId:string|null;delegateId:string|null;startsAt:string;endsAt:string;revokedAt:string|null;effective:boolean}
+export interface ApprovalRequestInput {policyId:string;subject:string;details:string}
+export interface ApprovalRequest extends ApprovalRequestInput {id:string;policyCode:string;policyNameAr:string;policyNameEn:string;state:ApprovalState;revision:number;createdAt:string;reviewedAt:string|null;decidedAt:string|null;reviewNote:string|null;decisionNote:string|null;requesterId:string|null;reviewerId:string|null;approverId:string|null;canReview:boolean;canApprove:boolean}
+export interface ApprovalDecisionInput {decision:ApprovalDecision;note:string;revision:number}
+export interface ApprovalEvent {id:string;policyId:string;requestId:string|null;delegationId:string|null;actorId:string|null;occurredAt:string;action:'policy_created'|'policy_status'|'delegated'|'revoked'|ApprovalState;before:Record<string,unknown>|null;after:Record<string,unknown>}
+export interface ApprovalSnapshot {snapshotAt:string;isManager:boolean;canWrite:boolean;requestLimit:number;eventLimit:number;requestTotal:number;policies:ApprovalPolicy[];positions:{id:string;code:string;assigneeId:string}[];candidates:{userId:string;subject:string}[];requests:ApprovalRequest[];delegations:ApprovalDelegation[];events:ApprovalEvent[]}
 export class ApiError extends Error {
   constructor(public readonly status: number) { super('API request failed: ' + status) }
 }
@@ -54,7 +65,7 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     if (!response.ok) throw new ApiError(response.status)
     return await response.json() as T
   }
-  async function write(path: string, method: 'POST' | 'PUT', names: WorkforceTitleInput | WorkforcePositionInput | WorkforceAssignmentInput | UnitManagementInput | OrganizationNames | {active: boolean} | {subject: string} | {suspended: boolean} | {userId: string; active: boolean} | {userId: string; profile: RoleProfileKey; active: boolean}, signal?: AbortSignal): Promise<void> {
+  async function write(path: string, method: 'POST' | 'PUT', names: ApprovalPolicyInput | ApprovalDelegationInput | ApprovalRequestInput | ApprovalDecisionInput | {active:boolean;revision:number} | {revoked:boolean} | WorkforceTitleInput | WorkforcePositionInput | WorkforceAssignmentInput | UnitManagementInput | OrganizationNames | {active: boolean} | {subject: string} | {suspended: boolean} | {userId: string; active: boolean} | {userId: string; profile: RoleProfileKey; active: boolean}, signal?: AbortSignal): Promise<void> {
     const token = await getToken()
     if (!token.trim()) throw new ApiError(401)
     const response = await fetch(path, {
@@ -77,7 +88,15 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     return '/api/organizations/' + tenant + '/' + resource
   }
   function workforce(tenant:string) { return '/api/organizations/'+organizationId(tenant)+'/workforce-management' }
+  function approvals(tenant:string){return '/api/organizations/'+organizationId(tenant)+'/approval-workflow'}
   return {
+    approvalWorkflow:(tenant:string,signal?:AbortSignal)=>read<ApprovalSnapshot>(approvals(tenant),signal),
+    createApprovalPolicy:(tenant:string,input:ApprovalPolicyInput,signal?:AbortSignal)=>write(approvals(tenant)+'/policies','POST',input,signal),
+    setApprovalPolicyStatus:(tenant:string,id:string,active:boolean,revision:number,signal?:AbortSignal)=>write(approvals(tenant)+'/policies/'+organizationId(id)+'/status','PUT',{active,revision},signal),
+    createApprovalDelegation:(tenant:string,input:ApprovalDelegationInput,signal?:AbortSignal)=>write(approvals(tenant)+'/delegations','POST',input,signal),
+    revokeApprovalDelegation:(tenant:string,id:string,signal?:AbortSignal)=>write(approvals(tenant)+'/delegations/'+organizationId(id)+'/revoke','PUT',{revoked:true},signal),
+    submitApprovalRequest:(tenant:string,input:ApprovalRequestInput,signal?:AbortSignal)=>write(approvals(tenant)+'/requests','POST',input,signal),
+    decideApprovalRequest:(tenant:string,id:string,input:ApprovalDecisionInput,signal?:AbortSignal)=>write(approvals(tenant)+'/requests/'+organizationId(id)+'/decision','PUT',input,signal),
     workforceManagement: (tenant:string, signal?:AbortSignal) => read<WorkforceSnapshot>(workforce(tenant),signal),
     createJobTitle: (tenant:string, input:WorkforceTitleInput, signal?:AbortSignal) => write(workforce(tenant)+'/job-titles','POST',input,signal),
     updateJobTitle: (tenant:string,id:string,input:WorkforceTitleInput,signal?:AbortSignal) => write(workforce(tenant)+'/job-titles/'+organizationId(id),'PUT',input,signal),

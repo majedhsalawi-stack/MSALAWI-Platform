@@ -42,6 +42,7 @@ if (authenticationEnabled)
     builder.Services.AddScoped<OrganizationUnitDirectory>();
     builder.Services.AddScoped<OrganizationUnitManagement>();
     builder.Services.AddScoped<OrganizationWorkforceManagement>();
+    builder.Services.AddScoped<OrganizationApprovalWorkflow>();
     builder.Services.AddScoped<JobTitleDirectory>();
     builder.Services.AddScoped<PositionDirectory>();
 }
@@ -349,6 +350,51 @@ if (authenticationEnabled)
             SaveWorkforce(tenantId,id,input.Change(),false,http,identity,manager,cancellationToken)).RequireAuthorization();
     }
 
+    if (builder.Configuration.GetValue<bool>("Organization:ApprovalWorkflowEnabled"))
+    {
+        app.MapGet("/api/organizations/{tenantId:guid}/approval-workflow", async (
+            Guid tenantId,HttpContext http,IVerifiedIdentityContext identity,OrganizationApprovalWorkflow workflow,CancellationToken cancellationToken) =>
+        {
+            http.Response.Headers.CacheControl="no-store";
+            var verified=identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            if (tenantId==Guid.Empty) return Results.BadRequest();
+            try
+            {
+                var result=await workflow.ReadAsync(verified,tenantId,cancellationToken);
+                return result is null ? Results.Forbid() : Results.Content(result,"application/json");
+            }
+            catch(PostgresException error) when(error.SqlState==PostgresErrorCodes.InsufficientPrivilege)
+            {
+                return Results.Forbid();
+            }
+        }).RequireAuthorization();
+        app.MapPost("/api/organizations/{tenantId:guid}/approval-workflow/policies", (
+            Guid tenantId,ApprovalPolicyInput input,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationApprovalWorkflow workflow,CancellationToken cancellationToken) =>
+            SaveApproval(tenantId,"create_policy",Guid.NewGuid(),null,input,input.IsValid(),true,http,identity,workflow,cancellationToken)).RequireAuthorization();
+        app.MapPut("/api/organizations/{tenantId:guid}/approval-workflow/policies/{id:guid}/status", (
+            Guid tenantId,Guid id,ApprovalPolicyStatus input,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationApprovalWorkflow workflow,CancellationToken cancellationToken) =>
+            SaveApproval(tenantId,"policy_status",id,input.Revision,input,input.Revision is >0 && input.Active is not null,false,http,identity,workflow,cancellationToken)).RequireAuthorization();
+        app.MapPost("/api/organizations/{tenantId:guid}/approval-workflow/delegations", (
+            Guid tenantId,ApprovalDelegationInput input,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationApprovalWorkflow workflow,CancellationToken cancellationToken) =>
+            SaveApproval(tenantId,"delegate",Guid.NewGuid(),null,input,input.IsValid(),true,http,identity,workflow,cancellationToken)).RequireAuthorization();
+        app.MapPut("/api/organizations/{tenantId:guid}/approval-workflow/delegations/{id:guid}/revoke", (
+            Guid tenantId,Guid id,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationApprovalWorkflow workflow,CancellationToken cancellationToken) =>
+            SaveApproval(tenantId,"revoke",id,null,new { revoked=true },true,false,http,identity,workflow,cancellationToken)).RequireAuthorization();
+        app.MapPost("/api/organizations/{tenantId:guid}/approval-workflow/requests", (
+            Guid tenantId,ApprovalRequestInput input,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationApprovalWorkflow workflow,CancellationToken cancellationToken) =>
+            SaveApproval(tenantId,"submit",Guid.NewGuid(),null,input,input.IsValid(),true,http,identity,workflow,cancellationToken)).RequireAuthorization();
+        app.MapPut("/api/organizations/{tenantId:guid}/approval-workflow/requests/{id:guid}/decision", (
+            Guid tenantId,Guid id,ApprovalDecisionInput input,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationApprovalWorkflow workflow,CancellationToken cancellationToken) =>
+            SaveApproval(tenantId,"decide",id,input.Revision,input,input.IsValid(),false,http,identity,workflow,cancellationToken)).RequireAuthorization();
+    }
+
     app.MapGet("/api/organizations", async (
         IVerifiedIdentityContext identity, OrganizationDirectory directory,
         CancellationToken cancellationToken) =>
@@ -477,6 +523,32 @@ static async Task<IResult> SaveWorkforce(Guid tenant,Guid id,WorkforceChange inp
     }
 }
 
+static async Task<IResult> SaveApproval(Guid tenant,string operation,Guid id,int? revision,object input,bool valid,bool create,
+    HttpContext http,IVerifiedIdentityContext identity,OrganizationApprovalWorkflow workflow,CancellationToken cancellationToken)
+{
+    http.Response.Headers.CacheControl="no-store";
+    var verified=identity.GetIdentity();
+    if (verified is null) return Results.Unauthorized();
+    if (!valid || tenant==Guid.Empty || id==Guid.Empty) return Results.BadRequest();
+    try
+    {
+        var result=await workflow.ApplyAsync(verified,tenant,operation,id,revision,input,cancellationToken);
+        if (result is null) return Results.Forbid();
+        return create ? Results.Created($"/api/organizations/{tenant}/approval-workflow",new { id=result.Value }) : Results.NoContent();
+    }
+    catch(PostgresException error) when(error.SqlState is "42501" or "40001" or "23505" or "23514" or "23503" or "22023" or "22P02")
+    {
+        return error.SqlState switch
+        {
+            "42501" => Results.Forbid(),
+            "40001" => Results.Conflict(new { error="approval_revision_or_state_conflict" }),
+            "23505" => Results.Conflict(new { error="duplicate_policy_code" }),
+            "23514" or "23503" => Results.Conflict(new { error="approval_responsibility_conflict" }),
+            _ => Results.BadRequest()
+        };
+    }
+}
+
 // Exposes the entry point to WebApplicationFactory without changing authentication.
 public partial class Program { }
 
@@ -508,4 +580,32 @@ internal sealed record WorkforcePositionInput(string? Code,Guid? UnitId,Guid? Jo
 internal sealed record WorkforceAssignmentInput(Guid? AssigneeId,bool? Assigned,int? Revision)
 {
     public WorkforceChange Change()=>new("assignment",Revision,AssigneeId:AssigneeId,Assigned:Assigned);
+}
+
+internal sealed record ApprovalPolicyInput(string? Code,string? NameAr,string? NameEn,Guid? RequesterPositionId,Guid? ReviewerPositionId,Guid? ApproverPositionId)
+{
+    public bool IsValid()=>!string.IsNullOrWhiteSpace(Code) && Code.Trim().Length<=80
+        && !string.IsNullOrWhiteSpace(NameAr) && NameAr.Trim().Length<=250
+        && !string.IsNullOrWhiteSpace(NameEn) && NameEn.Trim().Length<=250
+        && RequesterPositionId is not null && RequesterPositionId!=Guid.Empty
+        && ReviewerPositionId is not null && ReviewerPositionId!=Guid.Empty
+        && ApproverPositionId is not null && ApproverPositionId!=Guid.Empty;
+}
+internal sealed record ApprovalPolicyStatus(bool? Active,int? Revision);
+internal sealed record ApprovalDelegationInput(Guid? PolicyId,string? Stage,Guid? DelegateId,int? Hours)
+{
+    public bool IsValid()=>PolicyId is not null && PolicyId!=Guid.Empty && DelegateId is not null && DelegateId!=Guid.Empty
+        && Stage is "review" or "approve" && Hours is >=1 and <=168;
+}
+internal sealed record ApprovalRequestInput(Guid? PolicyId,string? Subject,string? Details)
+{
+    public bool IsValid()=>PolicyId is not null && PolicyId!=Guid.Empty
+        && !string.IsNullOrWhiteSpace(Subject) && Subject.Trim().Length<=160
+        && !string.IsNullOrWhiteSpace(Details) && Details.Trim().Length<=1000;
+}
+internal sealed record ApprovalDecisionInput(string? Decision,string? Note,int? Revision)
+{
+    public bool IsValid()=>Revision is >0 && Decision is "reviewed" or "returned" or "approved" or "rejected"
+        && (Note?.Trim().Length??0)<=500
+        && (Decision is not ("returned" or "rejected") || (Note?.Trim().Length??0)>=3);
 }

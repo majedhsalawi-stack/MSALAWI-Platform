@@ -15,7 +15,7 @@ static string LabSecret(string name)
 
 var adminSecret = LabSecret("MSALAWI_E2E_DB_PASSWORD");
 var runtimeSecret = LabSecret("MSALAWI_E2E_RUNTIME_PASSWORD");
-if (args.Length != 9)
+if (args.Length != 10)
     throw new InvalidOperationException("Pass the baseline and opt-in runtime privilege scripts.");
 var connection = new NpgsqlConnectionStringBuilder
 {
@@ -32,7 +32,7 @@ await using (var db = new MsalawiDbContext(options, new UnresolvedTenantContext(
     if (db.Database.HasPendingModelChanges())
         throw new InvalidOperationException("Migration model changes are pending.");
     await db.Database.MigrateAsync();
-    if (!(await db.Database.GetAppliedMigrationsAsync()).Contains("20261227001700_OrganizationWorkforceManagement"))
+    if (!(await db.Database.GetAppliedMigrationsAsync()).Contains("20261227001800_InstitutionalApprovalWorkflow"))
         throw new InvalidOperationException("Expected institutional migrations are missing.");
 }
 await using var admin = new NpgsqlConnection(connection);
@@ -56,6 +56,7 @@ await Execute(await File.ReadAllTextAsync(args[5]));
 await Execute(await File.ReadAllTextAsync(args[6]));
 await Execute(await File.ReadAllTextAsync(args[7]));
 await Execute(await File.ReadAllTextAsync(args[8]));
+await Execute(await File.ReadAllTextAsync(args[9]));
 await Execute("""
     BEGIN;
     INSERT INTO organizations (id,name_ar,name_en) VALUES
@@ -83,6 +84,17 @@ await Execute("""
         ('11111111-1111-4111-8111-111111111111','77777777-7777-4777-8777-777777777777','PILOT-A-DIRECTOR','مدير أ','Pilot Director A');
     INSERT INTO positions (tenant_id,id,unit_id,job_title_id,code) VALUES
         ('11111111-1111-4111-8111-111111111111','88888888-8888-4888-8888-888888888888','66666666-6666-4666-8666-666666666666','77777777-7777-4777-8777-777777777777','PILOT-A-01');
+    -- Synthetic-only workflow actors and vacant positions. Roles are granted/revoked by the real browser lab.
+    INSERT INTO public.user_accounts(id,issuer,subject) VALUES
+        ('a1800000-0000-4000-8000-000000000001','https://identity.msalawi.test:8443/realms/msalawi-e2e','a1800000-0000-4000-8000-000000000001'),
+        ('a1800000-0000-4000-8000-000000000002','https://identity.msalawi.test:8443/realms/msalawi-e2e','a1800000-0000-4000-8000-000000000002'),
+        ('a1800000-0000-4000-8000-000000000003','https://identity.msalawi.test:8443/realms/msalawi-e2e','a1800000-0000-4000-8000-000000000003');
+    INSERT INTO public.job_titles(tenant_id,id,code,name_ar,name_en) VALUES
+        ('22222222-2222-4222-8222-222222222222','a1800000-0000-4000-8000-000000000010','PILOT-AP-TITLE','مسؤول اعتماد تجريبي','Pilot approval responsibility');
+    INSERT INTO public.positions(tenant_id,id,unit_id,job_title_id,code) VALUES
+        ('22222222-2222-4222-8222-222222222222','a1800000-0000-4000-8000-000000000011','66666666-6666-4666-8666-666666666666','a1800000-0000-4000-8000-000000000010','PILOT-AP-REQUESTER'),
+        ('22222222-2222-4222-8222-222222222222','a1800000-0000-4000-8000-000000000012','66666666-6666-4666-8666-666666666666','a1800000-0000-4000-8000-000000000010','PILOT-AP-REVIEWER'),
+        ('22222222-2222-4222-8222-222222222222','a1800000-0000-4000-8000-000000000013','66666666-6666-4666-8666-666666666666','a1800000-0000-4000-8000-000000000010','PILOT-AP-APPROVER');
     COMMIT;
     """);
 try
