@@ -249,6 +249,7 @@ public sealed partial class PostgresPersistenceTests
                 builder.UseSetting("Organization:UnitManagementEnabled", "true");
                 builder.UseSetting("Organization:WorkforceManagementEnabled", "true");
                 builder.UseSetting("Organization:ApprovalWorkflowEnabled", "true");
+                builder.UseSetting("Organization:GovernanceRegisterEnabled", "true");
             });
             using var writeClient = writable.CreateClient(new WebApplicationFactoryClientOptions
             {
@@ -1248,6 +1249,68 @@ public sealed partial class PostgresPersistenceTests
                 Assert.Equal(1,daily.Sum(x=>x.GetProperty("returned").GetInt32()));
                 Assert.Equal(0,root.GetProperty("queue").GetProperty("overdue").GetInt32());
             }
+            // The governance register records already-approved external minutes, not a vote or legal approval.
+            var regPath=$"/api/organizations/{tenantB.Value}/governance-register";
+            await Expect(HttpStatusCode.NotFound,regPath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,regPath,targetToken);
+            await Execute((await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"runtime-governance-register.sql")))
+                .Replace("msalawi_runtime",runtimeRole,StringComparison.Ordinal));
+            await UserExpect(HttpStatusCode.Unauthorized,HttpMethod.Get,regPath,null);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,regPath,staffToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,regPath,valid);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,$"/api/organizations/{tenantA.Value}/governance-register",targetToken);
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Get,regPath+"?resource=meetings",targetToken);
+            object BodyRecord(string code="HTTP-BOARD")=>new{code,kind="board",nameAr="مجلس تجريبي",nameEn="Synthetic board"};
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,regPath+"/bodies",staffToken,BodyRecord());
+            var regBody=await CreateWorkforce(regPath+"/bodies",BodyRecord());
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Post,regPath+"/bodies",targetToken,BodyRecord("http-board"));
+            var today=DateOnly.FromDateTime(DateTime.UtcNow);
+            object MeetingRecord(Guid parent)=>new{bodyId=parent,code="HTTP-MINUTES-01",date=today,title="Recorded meeting",summary="External approved minutes reference"};
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,regPath+"/meetings",targetToken,MeetingRecord(Guid.NewGuid()));
+            var regMeeting=await CreateWorkforce(regPath+"/meetings",MeetingRecord(regBody));
+            object ResolutionRecord(Guid unit,DateOnly due)=>new{meetingId=regMeeting,unitId=unit,code="HTTP-RES-01",date=due,title="Recorded resolution",summary="Synthetic follow-up responsibility"};
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Post,regPath+"/resolutions",targetToken,ResolutionRecord(wfUnit,today.AddDays(-1)));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Post,regPath+"/resolutions",targetToken,ResolutionRecord(Guid.NewGuid(),today));
+            var regResolution=await CreateWorkforce(regPath+"/resolutions",ResolutionRecord(wfUnit,today));
+            var progressPath=regPath+"/resolutions/"+regResolution+"/progress";
+            object ProgressRecord(int revision,int progress,string note="Implementation evidence")=>new{revision,progress,note};
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,progressPath,staffToken,ProgressRecord(1,50));
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Put,progressPath,targetToken,ProgressRecord(1,50,""));
+            var progressResults=await Task.WhenAll(UserRequest(HttpMethod.Put,progressPath,targetToken,ProgressRecord(1,50)),
+                UserRequest(HttpMethod.Put,progressPath,targetToken,ProgressRecord(1,50)));
+            Assert.Single(progressResults,x=>x.StatusCode==HttpStatusCode.NoContent);
+            Assert.Single(progressResults,x=>x.StatusCode==HttpStatusCode.Conflict);
+            foreach(var response in progressResults)response.Dispose();
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,progressPath,targetToken,ProgressRecord(2,25));
+            await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,progressPath,targetToken,ProgressRecord(2,100));
+            await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,progressPath,targetToken,ProgressRecord(3,100));
+            using(var response=await UserRequest(HttpMethod.Get,regPath+"?resource=resolutions&parentId="+regMeeting,targetToken))
+            {
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                Assert.True(response.Headers.CacheControl?.NoStore??false);
+                using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                var row=Assert.Single(json.RootElement.GetProperty("rows").EnumerateArray());
+                Assert.Equal(regResolution,row.GetProperty("id").GetGuid());
+                Assert.Equal(100,row.GetProperty("progress").GetInt32());
+                Assert.Equal(3,row.GetProperty("revision").GetInt32());
+                Assert.False(row.GetProperty("overdue").GetBoolean());
+            }
+            using(var response=await UserRequest(HttpMethod.Get,regPath+"?resource=audit&parentId="+regResolution,targetToken))
+            {
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                var rows=json.RootElement.GetProperty("rows").EnumerateArray().ToArray();
+                Assert.Equal(3,rows.Length);
+                Assert.Equal(50,rows[0].GetProperty("before_state").GetProperty("progress").GetInt32());
+                Assert.Equal(100,rows[0].GetProperty("after_state").GetProperty("progress").GetInt32());
+            }
+            foreach(var table in new[]{"organization_governance_bodies","organization_governance_meetings","organization_governance_resolutions","organization_governance_register_audit"})
+            {
+                await using var denied=new NpgsqlCommand("SELECT count(*) FROM public."+table,runtime);
+                Assert.Equal("42501",(await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteScalarAsync())).SqlState);
+            }
+            await Assert.ThrowsAsync<PostgresException>(()=>Execute("DELETE FROM public.organization_governance_register_audit WHERE false"));
+            await Assert.ThrowsAsync<PostgresException>(()=>Execute("UPDATE public.organization_governance_meetings SET title='Changed' WHERE false"));
             // Pagination and literal search are exercised with synthetic aged queue fixtures.
             using(var view=await MonitorView(targetToken,"?state=approved"))
             {
@@ -1299,6 +1362,7 @@ public sealed partial class PostgresPersistenceTests
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,apPath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,monitorPath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,executivePath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,regPath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,apRequests,targetToken,RequestBody());
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,wfPath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,wfAssignment,targetToken,AssignmentBody(4,target));

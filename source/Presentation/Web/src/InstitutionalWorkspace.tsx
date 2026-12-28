@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { OrganizationStaff } from './OrganizationStaff'
 import { OrganizationRoleProfiles } from './OrganizationRoleProfiles'
 import { OrganizationUnitManager } from './OrganizationUnitManager'
+import { GovernanceDecisionRegister } from './GovernanceDecisionRegister'
 import { ExecutiveLeadership } from './ExecutiveLeadership'
 import { ApprovalMonitoring } from './ApprovalMonitoring'
 import { OrganizationApprovalWorkflow } from './OrganizationApprovalWorkflow'
@@ -57,6 +58,7 @@ export function InstitutionalWorkspace({client, lang}: {client: Client; lang: La
       <ApprovalMonitoring key={"monitor-"+tenant} client={client} tenant={tenant} lang={lang} refreshKey={directoryRevision} onChanged={()=>setDirectoryRevision(v=>v+1)}/>
       <OrganizationStaff key={tenant} client={client} tenant={tenant} lang={lang}/>
       <OrganizationRoleProfiles key={"profiles-"+tenant} client={client} tenant={tenant} lang={lang}/>
+      <GovernanceDecisionRegister key={"register-"+tenant} client={client} tenant={tenant} lang={lang}/>
       <OrganizationGovernance key={"governance-"+tenant} client={client} tenant={tenant} lang={lang}/>
     </>}
   </section>

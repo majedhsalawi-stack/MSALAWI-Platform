@@ -42,7 +42,7 @@ jobs:
           import xml.etree.ElementTree as ET
           counters = ET.parse(sys.argv[1]).getroot().find(".//{*}Counters")
           assert counters is not None, "Missing architecture test counters"
-          assert int(counters.attrib["executed"]) >= 1027, "Architecture test discovery incomplete"
+          assert int(counters.attrib["executed"]) >= 2051, "Architecture test discovery incomplete"
           assert int(counters.attrib["failed"]) == 0, "Architecture tests failed"
           PY
 
@@ -167,7 +167,7 @@ jobs:
       - name: Start disposable PostgreSQL only
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --wait postgres
       - name: Migrate and seed synthetic institutions and restricted login
-        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql deployment/database/runtime-organization-governance.sql deployment/database/runtime-organization-unit-management.sql deployment/database/runtime-organization-workforce.sql deployment/database/runtime-organization-approvals.sql
+        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql deployment/database/runtime-organization-governance.sql deployment/database/runtime-organization-unit-management.sql deployment/database/runtime-organization-workforce.sql deployment/database/runtime-organization-approvals.sql deployment/database/runtime-governance-register.sql
       - name: Independently verify restored schema, ACLs and seeded rows
         run: docker compose -f deployment/docker-compose.identity-e2e.yml exec -T -e MSALAWI_RESTORE_SCHEMA_PREFLIGHT=1 postgres sh -s < tests/Identity.E2E/restore-drill.sh
       - name: Destroy synthetic lab
@@ -209,7 +209,7 @@ jobs:
       - name: Start disposable PostgreSQL
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --wait postgres
       - name: Migrate and seed synthetic institutions and restricted login
-        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql deployment/database/runtime-organization-governance.sql deployment/database/runtime-organization-unit-management.sql deployment/database/runtime-organization-workforce.sql deployment/database/runtime-organization-approvals.sql
+        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql deployment/database/runtime-organization-governance.sql deployment/database/runtime-organization-unit-management.sql deployment/database/runtime-organization-workforce.sql deployment/database/runtime-organization-approvals.sql deployment/database/runtime-governance-register.sql
       - name: Build and start local OIDC lab
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --build
       - name: Verify trusted TLS and real discovery metadata

@@ -137,7 +137,7 @@ fi
 psql -X -q -U "$migrator" -d "$target_db" -v ON_ERROR_STOP=1 <<'SQL'
 DO $verify$
 BEGIN
-    IF NOT EXISTS(SELECT 1 FROM public."__EFMigrationsHistory" WHERE "MigrationId"='20261228002000_ExecutiveLeadership') THEN
+    IF NOT EXISTS(SELECT 1 FROM public."__EFMigrationsHistory" WHERE "MigrationId"='20261228002100_GovernanceDecisionRegister') THEN
         RAISE EXCEPTION 'Latest migration missing after restore';
     END IF;
     IF NOT EXISTS(SELECT 1 FROM public.organization_approval_requests r
@@ -147,7 +147,18 @@ BEGIN
         OR (SELECT count(*) FROM public.organization_approval_audit_events WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>7 THEN
         RAISE EXCEPTION 'Approved workflow or journal missing after restore';
     END IF;
-    IF has_table_privilege('msalawi_runtime','public.organization_approval_requests','SELECT')
+    IF NOT EXISTS(SELECT 1 FROM public.organization_governance_resolutions r
+        JOIN public.organization_governance_meetings m ON m.tenant_id=r.tenant_id AND m.id=r.meeting_id
+        JOIN public.organization_governance_bodies b ON b.tenant_id=m.tenant_id AND b.id=m.body_id
+        WHERE b.code='PILOT-BOARD' AND m.reference='PILOT-MINUTES' AND r.code='PILOT-RESOLUTION' AND r.progress=100 AND r.revision=2)
+        OR (SELECT count(*) FROM public.organization_governance_register_audit WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>4 THEN
+        RAISE EXCEPTION 'Restored governance register or ledger missing';
+    END IF;
+    IF has_table_privilege('msalawi_runtime','public.organization_governance_resolutions','SELECT')
+        OR has_table_privilege('msalawi_runtime','public.organization_governance_register_audit','INSERT')
+        OR NOT has_function_privilege('msalawi_runtime','public.read_organization_governance_register(text,text,uuid,text,uuid,integer)','EXECUTE')
+        OR NOT has_function_privilege('msalawi_runtime','public.apply_organization_governance_register(text,text,uuid,text,uuid,integer,jsonb,uuid)','EXECUTE')
+        OR has_table_privilege('msalawi_runtime','public.organization_approval_requests','SELECT')
         OR has_table_privilege('msalawi_runtime','public.organization_approval_audit_events','INSERT')
         OR has_table_privilege('msalawi_runtime','public.organization_position_occupancies','SELECT')
         OR has_table_privilege('msalawi_runtime','public.organization_units','UPDATE')
@@ -163,6 +174,11 @@ BEGIN
     BEGIN
         DELETE FROM public.organization_workforce_audit_events WHERE false;
         RAISE EXCEPTION 'Restored workforce journal accepted deletion';
+    EXCEPTION WHEN SQLSTATE '55000' THEN NULL;
+    END;
+    BEGIN
+        DELETE FROM public.organization_governance_register_audit WHERE false;
+        RAISE EXCEPTION 'Restored governance journal accepted deletion';
     EXCEPTION WHEN SQLSTATE '55000' THEN NULL;
     END;
     BEGIN
@@ -183,6 +199,10 @@ BEGIN
     IF public.read_organization_executive_summary('https://identity.msalawi.test:8443/realms/msalawi-e2e',
         '99999999-9999-4999-8999-999999999999','22222222-2222-4222-8222-222222222222',7) IS NOT NULL THEN
         RAISE EXCEPTION 'Revoked manager regained executive access after restore';
+    END IF;
+    IF public.read_organization_governance_register('https://identity.msalawi.test:8443/realms/msalawi-e2e',
+        '99999999-9999-4999-8999-999999999999','22222222-2222-4222-8222-222222222222','bodies',NULL,0) IS NOT NULL THEN
+        RAISE EXCEPTION 'Revoked manager regained governance register access after restore';
     END IF;
     BEGIN
         PERFORM count(*) FROM public.organization_approval_requests;

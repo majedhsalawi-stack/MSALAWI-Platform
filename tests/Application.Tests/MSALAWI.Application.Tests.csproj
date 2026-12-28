@@ -19,6 +19,7 @@
     <None Include="../../deployment/database/runtime-organization-unit-management.sql" Link="runtime-organization-unit-management.sql" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../deployment/database/runtime-organization-workforce.sql" Link="runtime-organization-workforce.sql" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../deployment/database/runtime-organization-approvals.sql" Link="runtime-organization-approvals.sql" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../deployment/database/runtime-governance-register.sql" Link="runtime-governance-register.sql" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../source/Infrastructure/MSALAWI.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

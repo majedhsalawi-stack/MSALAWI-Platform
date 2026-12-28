@@ -82,15 +82,24 @@ public sealed class EndpointBoundaryTests
         "PUT /api/organizations/{tenantId:guid}/approval-workflow/requests/{id:guid}/decision"
     ];
 
+    private static readonly string[] GovernanceRegisterRoutes =
+    [
+        "GET /api/organizations/{tenantId:guid}/governance-register",
+        "POST /api/organizations/{tenantId:guid}/governance-register/bodies",
+        "POST /api/organizations/{tenantId:guid}/governance-register/meetings",
+        "POST /api/organizations/{tenantId:guid}/governance-register/resolutions",
+        "PUT /api/organizations/{tenantId:guid}/governance-register/resolutions/{id:guid}/progress"
+    ];
+
     public static IEnumerable<object[]> EndpointConfigurations()
     {
-        for (var mask=0;mask<1024;mask++)
-            yield return Enumerable.Range(0,10).Select(bit=>(object)((mask&(1<<bit))!=0)).ToArray();
+        for (var mask=0;mask<2048;mask++)
+            yield return Enumerable.Range(0,11).Select(bit=>(object)((mask&(1<<bit))!=0)).ToArray();
     }
 
     [Theory]
     [MemberData(nameof(EndpointConfigurations))]
-    public async Task Registered_routes_and_authorization_match_fail_closed_configuration(bool auth, bool writes, bool userWrites, bool managerWrites, bool staffWrites, bool profileWrites, bool governanceRead, bool unitManagement, bool workforceManagement, bool approvalWorkflow)
+    public async Task Registered_routes_and_authorization_match_fail_closed_configuration(bool auth, bool writes, bool userWrites, bool managerWrites, bool staffWrites, bool profileWrites, bool governanceRead, bool unitManagement, bool workforceManagement, bool approvalWorkflow, bool governanceRegister)
     {
         using var factory = new WebApplicationFactory<global::Program>().WithWebHostBuilder(builder =>
         {
@@ -109,6 +118,7 @@ public sealed class EndpointBoundaryTests
             builder.UseSetting("Organization:UnitManagementEnabled", unitManagement.ToString());
             builder.UseSetting("Organization:WorkforceManagementEnabled", workforceManagement.ToString());
             builder.UseSetting("Organization:ApprovalWorkflowEnabled", approvalWorkflow.ToString());
+            builder.UseSetting("Organization:GovernanceRegisterEnabled", governanceRegister.ToString());
         });
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -139,6 +149,7 @@ public sealed class EndpointBoundaryTests
         if (auth && unitManagement) expected = expected.Concat(UnitManagementRoutes);
         if (auth && workforceManagement) expected = expected.Concat(WorkforceManagementRoutes);
         if (auth && approvalWorkflow) expected = expected.Concat(ApprovalWorkflowRoutes);
+        if (auth && governanceRegister) expected = expected.Concat(GovernanceRegisterRoutes);
 
         // An added route or method must receive intentional security review.
         Assert.Equal(expected.OrderBy(key => key, StringComparer.Ordinal).ToArray(),
@@ -153,7 +164,7 @@ public sealed class EndpointBoundaryTests
         if (auth)
         {
             var placeholder = Guid.NewGuid().ToString();
-            foreach (var route in ReadRoutes.Concat(writes ? WriteRoutes : []).Concat(userWrites ? UserWriteRoutes : []).Concat(managerWrites ? ManagerWriteRoutes : []).Concat(staffWrites ? StaffWriteRoutes : []).Concat(profileWrites ? ProfileWriteRoutes : []).Concat(governanceRead ? GovernanceReadRoutes : []).Concat(unitManagement ? UnitManagementRoutes : []).Concat(workforceManagement ? WorkforceManagementRoutes : []).Concat(approvalWorkflow ? ApprovalWorkflowRoutes : []))
+            foreach (var route in ReadRoutes.Concat(writes ? WriteRoutes : []).Concat(userWrites ? UserWriteRoutes : []).Concat(managerWrites ? ManagerWriteRoutes : []).Concat(staffWrites ? StaffWriteRoutes : []).Concat(profileWrites ? ProfileWriteRoutes : []).Concat(governanceRead ? GovernanceReadRoutes : []).Concat(unitManagement ? UnitManagementRoutes : []).Concat(workforceManagement ? WorkforceManagementRoutes : []).Concat(approvalWorkflow ? ApprovalWorkflowRoutes : []).Concat(governanceRegister ? GovernanceRegisterRoutes : []))
             {
                 var parts = route.Split(' ', 2);
                 var path = parts[1].Replace("{tenantId:guid}", placeholder).Replace("{id:guid}", placeholder).Replace("{unitId:guid}", placeholder);

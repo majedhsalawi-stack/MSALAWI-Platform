@@ -44,4 +44,8 @@ REVOKE ALL ON FUNCTION public.read_organization_approvals(text,text,uuid) FROM P
 REVOKE ALL ON FUNCTION public.apply_organization_approval(text,text,uuid,text,uuid,integer,jsonb,uuid) FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON FUNCTION public.read_organization_approval_monitoring(text,text,uuid,text,text,text,integer) FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON FUNCTION public.read_organization_executive_summary(text,text,uuid,integer) FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON TABLE public.organization_governance_bodies,public.organization_governance_meetings,
+    public.organization_governance_resolutions,public.organization_governance_register_audit FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON FUNCTION public.read_organization_governance_register(text,text,uuid,text,uuid,integer),
+    public.apply_organization_governance_register(text,text,uuid,text,uuid,integer,jsonb,uuid) FROM PUBLIC, msalawi_runtime;
 COMMIT;

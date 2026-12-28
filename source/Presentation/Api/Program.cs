@@ -43,6 +43,7 @@ if (authenticationEnabled)
     builder.Services.AddScoped<OrganizationUnitManagement>();
     builder.Services.AddScoped<OrganizationWorkforceManagement>();
     builder.Services.AddScoped<OrganizationApprovalWorkflow>();
+    builder.Services.AddScoped<OrganizationGovernanceRegister>();
     builder.Services.AddScoped<JobTitleDirectory>();
     builder.Services.AddScoped<PositionDirectory>();
 }
@@ -350,6 +351,37 @@ if (authenticationEnabled)
             SaveWorkforce(tenantId,id,input.Change(),false,http,identity,manager,cancellationToken)).RequireAuthorization();
     }
 
+    if (builder.Configuration.GetValue<bool>("Organization:GovernanceRegisterEnabled"))
+    {
+        app.MapGet("/api/organizations/{tenantId:guid}/governance-register",async(
+            Guid tenantId,string? resource,Guid? parentId,int? offset,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationGovernanceRegister register,CancellationToken cancellationToken)=>
+        {
+            http.Response.Headers.CacheControl="no-store";
+            var verified=identity.GetIdentity();
+            if(verified is null)return Results.Unauthorized();
+            var target=resource??"bodies";var start=offset??0;
+            if(tenantId==Guid.Empty||target is not ("bodies" or "meetings" or "resolutions" or "audit")
+                ||start is <0 or >10000||parentId==Guid.Empty||(target!="bodies")!=(parentId is not null))return Results.BadRequest();
+            try{
+                var data=await register.ReadAsync(verified,tenantId,target,parentId,start,cancellationToken);
+                return data is null?Results.Forbid():Results.Content(data,"application/json");
+            }catch(PostgresException error) when(error.SqlState=="42501"){return Results.Forbid();}
+        }).RequireAuthorization();
+        app.MapPost("/api/organizations/{tenantId:guid}/governance-register/bodies",(
+            Guid tenantId,GovernanceBodyInput input,HttpContext http,IVerifiedIdentityContext identity,OrganizationGovernanceRegister register,CancellationToken ct)=>
+            SaveGovernanceRegister(tenantId,"body",Guid.NewGuid(),null,input,input.IsValid(),true,http,identity,register,ct)).RequireAuthorization();
+        app.MapPost("/api/organizations/{tenantId:guid}/governance-register/meetings",(
+            Guid tenantId,GovernanceMeetingInput input,HttpContext http,IVerifiedIdentityContext identity,OrganizationGovernanceRegister register,CancellationToken ct)=>
+            SaveGovernanceRegister(tenantId,"meeting",Guid.NewGuid(),null,input,input.IsValid(),true,http,identity,register,ct)).RequireAuthorization();
+        app.MapPost("/api/organizations/{tenantId:guid}/governance-register/resolutions",(
+            Guid tenantId,GovernanceResolutionInput input,HttpContext http,IVerifiedIdentityContext identity,OrganizationGovernanceRegister register,CancellationToken ct)=>
+            SaveGovernanceRegister(tenantId,"resolution",Guid.NewGuid(),null,input,input.IsValid(),true,http,identity,register,ct)).RequireAuthorization();
+        app.MapPut("/api/organizations/{tenantId:guid}/governance-register/resolutions/{id:guid}/progress",(
+            Guid tenantId,Guid id,GovernanceProgressInput input,HttpContext http,IVerifiedIdentityContext identity,OrganizationGovernanceRegister register,CancellationToken ct)=>
+            SaveGovernanceRegister(tenantId,"progress",id,input.Revision,input,input.IsValid(),false,http,identity,register,ct)).RequireAuthorization();
+    }
+
     if (builder.Configuration.GetValue<bool>("Organization:ApprovalWorkflowEnabled"))
     {
         app.MapGet("/api/organizations/{tenantId:guid}/approval-workflow", async (
@@ -591,6 +623,26 @@ static async Task<IResult> SaveApproval(Guid tenant,string operation,Guid id,int
     }
 }
 
+static async Task<IResult> SaveGovernanceRegister(Guid tenant,string operation,Guid id,int? revision,object input,bool valid,bool create,
+    HttpContext http,IVerifiedIdentityContext identity,OrganizationGovernanceRegister register,CancellationToken ct)
+{
+    http.Response.Headers.CacheControl="no-store";
+    var verified=identity.GetIdentity();
+    if(verified is null)return Results.Unauthorized();
+    if(!valid||tenant==Guid.Empty||id==Guid.Empty)return Results.BadRequest();
+    try{
+        var result=await register.ApplyAsync(verified,tenant,operation,id,revision,input,ct);
+        if(result is null)return Results.Forbid();
+        return create?Results.Created($"/api/organizations/{tenant}/governance-register",new{id=result.Value}):Results.NoContent();
+    }catch(PostgresException error) when(error.SqlState is "42501" or "40001" or "23505" or "23514" or "23503" or "22023" or "22P02" or "22007" or "22008"){
+        return error.SqlState switch {
+            "42501"=>Results.Forbid(),
+            "40001" or "23505" or "23514" or "23503"=>Results.Conflict(new{error="governance_register_conflict"}),
+            _=>Results.BadRequest()
+        };
+    }
+}
+
 // Exposes the entry point to WebApplicationFactory without changing authentication.
 public partial class Program { }
 
@@ -650,4 +702,28 @@ internal sealed record ApprovalDecisionInput(string? Decision,string? Note,int? 
     public bool IsValid()=>Revision is >0 && Decision is "reviewed" or "returned" or "approved" or "rejected"
         && (Note?.Trim().Length??0)<=500
         && (Decision is not ("returned" or "rejected") || (Note?.Trim().Length??0)>=3);
+}
+
+internal static class GovernanceFields
+{
+    public static bool Text(string? value,int max,int min=1)=>(value?.Trim().Length??0)>=min&&(value?.Trim().Length??0)<=max;
+    public static bool Id(Guid? value)=>value is not null&&value!=Guid.Empty;
+}
+internal sealed record GovernanceBodyInput(string? Code,string? Kind,string? NameAr,string? NameEn)
+{
+    public bool IsValid()=>GovernanceFields.Text(Code,80)&&(Kind is "board" or "committee")&&GovernanceFields.Text(NameAr,250)&&GovernanceFields.Text(NameEn,250);
+}
+internal sealed record GovernanceMeetingInput(Guid? BodyId,string? Code,DateOnly? Date,string? Title,string? Summary)
+{
+    public bool IsValid()=>GovernanceFields.Id(BodyId)&&GovernanceFields.Text(Code,80)&&Date is not null
+        &&GovernanceFields.Text(Title,160)&&GovernanceFields.Text(Summary,2000);
+}
+internal sealed record GovernanceResolutionInput(Guid? MeetingId,Guid? UnitId,string? Code,DateOnly? Date,string? Title,string? Summary)
+{
+    public bool IsValid()=>GovernanceFields.Id(MeetingId)&&GovernanceFields.Id(UnitId)&&GovernanceFields.Text(Code,80)&&Date is not null
+        &&GovernanceFields.Text(Title,160)&&GovernanceFields.Text(Summary,2000);
+}
+internal sealed record GovernanceProgressInput(int? Revision,int? Progress,string? Note)
+{
+    public bool IsValid()=>Revision is >0&&Progress is >=1 and <=100&&GovernanceFields.Text(Note,500,3);
 }
