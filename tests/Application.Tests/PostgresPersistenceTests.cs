@@ -60,6 +60,7 @@ public sealed partial class PostgresPersistenceTests
             Assert.Contains("20261228002100_GovernanceDecisionRegister", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261228002200_GovernanceRevisionLinks", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261228002300_GovernanceRevisionReadModel", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Contains("20261228002400_GovernanceRevisionPreparation", await db.Database.GetAppliedMigrationsAsync());
             await VerifyIdentityConstraints(connection);
             await VerifyRuntimePrivileges(connection);
             await VerifyGovernanceRevisionPersistence(connection);
@@ -137,6 +138,7 @@ public sealed partial class PostgresPersistenceTests
                 AND NOT has_table_privilege(current_user, 'public.organization_governance_revision_links', 'INSERT')
                 AND NOT has_table_privilege(current_user, 'public.organization_governance_revision_links', 'UPDATE')
                 AND NOT has_table_privilege(current_user, 'public.organization_governance_revision_links', 'DELETE')
+                AND NOT has_function_privilege(current_user, 'public.prepare_organization_governance_revision(text,text,uuid,uuid,uuid,uuid)', 'EXECUTE')
                 AND NOT has_function_privilege(current_user, 'public.apply_organization_governance_revision(text,text,uuid,uuid,uuid,integer,integer,text,jsonb,uuid)', 'EXECUTE')
             """, db, transaction);
         Assert.True(await check.ExecuteScalarAsync() is true);

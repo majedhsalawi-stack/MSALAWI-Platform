@@ -49,6 +49,7 @@ REVOKE ALL ON TABLE public.organization_governance_bodies,public.organization_go
 REVOKE ALL ON FUNCTION public.read_organization_governance_register(text,text,uuid,text,uuid,integer),
     public.apply_organization_governance_register(text,text,uuid,text,uuid,integer,jsonb,uuid) FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON TABLE public.organization_governance_revision_links FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON FUNCTION public.prepare_organization_governance_revision(text,text,uuid,uuid,uuid,uuid) FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON FUNCTION public.apply_organization_governance_revision(text,text,uuid,uuid,uuid,integer,integer,text,jsonb,uuid),
     public.protect_governance_resolution_history() FROM PUBLIC, msalawi_runtime;
 COMMIT;

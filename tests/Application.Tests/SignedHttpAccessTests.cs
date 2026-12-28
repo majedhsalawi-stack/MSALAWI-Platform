@@ -1,3 +1,4 @@
+using MSALAWI.Application.Governance;
 using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
@@ -1304,26 +1305,41 @@ public sealed partial class PostgresPersistenceTests
                 Assert.Equal(50,rows[0].GetProperty("before_state").GetProperty("progress").GetInt32());
                 Assert.Equal(100,rows[0].GetProperty("after_state").GetProperty("progress").GetInt32());
             }
-            // A synthetic owner-side correction allows the actual restricted API
-            // to verify historical/current records without enabling a revision write grant.
-            var regCorrected=Guid.NewGuid();
-            await using(var command=new NpgsqlCommand("""
-                SELECT public.apply_organization_governance_revision(@issuer,@subject,@tenant,@predecessor,@successor,1,3,'correction',
-                    jsonb_build_object('code','HTTP-RES-02','meetingId',@meeting,'unitId',@unit,'date',@due,
-                        'title','Corrected synthetic resolution','summary','Synthetic revised record',
-                        'externalAuthorityReference','HTTP-EXTERNAL-02','reason','Synthetic reference correction'),gen_random_uuid())
-                """,admin))
-            {
-                command.Parameters.AddWithValue("issuer",TestIssuer);
-                command.Parameters.AddWithValue("subject",newSubject);
-                command.Parameters.AddWithValue("tenant",tenantB.Value);
-                command.Parameters.AddWithValue("predecessor",regResolution);
-                command.Parameters.AddWithValue("successor",regCorrected);
-                command.Parameters.AddWithValue("meeting",regMeeting);
-                command.Parameters.AddWithValue("unit",wfUnit);
-                command.Parameters.AddWithValue("due",today);
-                Assert.Equal(regCorrected,Assert.IsType<Guid>(await command.ExecuteScalarAsync()));
-            }
+            // Exercise the internal writer with a real restricted login. Only this
+            // disposable integration test grants the candidate revision routines.
+            await using var revisionSource=NpgsqlDataSource.Create(runtimeConnection);
+            var revisionWriter=new OrganizationGovernanceRevisionWriter(revisionSource);
+            var revisionIdentity=new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,newSubject);
+            var revisionInput=new GovernanceRevisionWriteInput(regResolution,1,3,GovernanceRevisionKind.Correction,
+                regMeeting,wfUnit,today," http-res-02 ","Corrected synthetic resolution","Synthetic revised record",
+                "HTTP-EXTERNAL-02","Synthetic reference correction");
+            Assert.Equal(GovernanceRevisionWriteStatus.Denied,
+                (await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revisionInput,default)).Status);
+            // A preparation grant alone never permits persistence.
+            await Execute($"GRANT EXECUTE ON FUNCTION public.prepare_organization_governance_revision(text,text,uuid,uuid,uuid,uuid) TO {runtimeRole}");
+            Assert.Equal(GovernanceRevisionWriteStatus.Denied,
+                (await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revisionInput,default)).Status);
+            await Execute((await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"runtime-governance-revision-writes.sql")))
+                .Replace("msalawi_runtime",runtimeRole,StringComparison.Ordinal));
+            Assert.Equal(GovernanceRevisionWriteStatus.Denied,
+                (await revisionWriter.CreateAsync(new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,staffId.ToString()),tenantB.Value,revisionInput,default)).Status);
+            Assert.Equal(GovernanceRevisionWriteStatus.Denied,
+                (await revisionWriter.CreateAsync(revisionIdentity,tenantA.Value,revisionInput,default)).Status);
+            Assert.Equal(GovernanceRevisionWriteStatus.Denied,
+                (await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revisionInput with {MeetingId=Guid.NewGuid()},default)).Status);
+            var missingReason=await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revisionInput with {Reason=" "},default);
+            Assert.Equal(GovernanceRevisionWriteStatus.Invalid,missingReason.Status);
+            Assert.Equal<GovernanceRevisionFailure?>(GovernanceRevisionFailure.InvalidContent,missingReason.Failure);
+            var invalidDate=await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revisionInput with {DueDate=today.AddDays(-1)},default);
+            Assert.Equal(GovernanceRevisionWriteStatus.Invalid,invalidDate.Status);
+            Assert.Equal<GovernanceRevisionFailure?>(GovernanceRevisionFailure.InvalidDates,invalidDate.Failure);
+            var revisionRace=await Task.WhenAll(
+                revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revisionInput,default),
+                revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revisionInput,default));
+            var createdRevision=Assert.Single(revisionRace,x=>x.Status==GovernanceRevisionWriteStatus.Created);
+            Assert.Single(revisionRace,x=>x.Status==GovernanceRevisionWriteStatus.Conflict);
+            var regCorrected=Assert.IsType<Guid>(createdRevision.ResolutionId);
+            await UserExpect(HttpStatusCode.NotFound,HttpMethod.Post,regPath+"/resolutions/"+regResolution+"/revisions",targetToken,new { probe=true });
             var lineagePath=regPath+"?resource=lineage&parentId="+regResolution;
             await UserExpect(HttpStatusCode.Unauthorized,HttpMethod.Get,lineagePath,null);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,lineagePath,staffToken);
@@ -1360,6 +1376,27 @@ public sealed partial class PostgresPersistenceTests
                 Assert.Single(rows,x=>x.GetProperty("is_current").GetBoolean());
                 Assert.False(rows.Single(x=>x.GetProperty("id").GetGuid()==regResolution).GetProperty("overdue").GetBoolean());
             }
+            var supersedingInput=revisionInput with {SourceRecordId=regCorrected,ExpectedLineageVersion=2,ExpectedRecordVersion=1,
+                Kind=GovernanceRevisionKind.Supersession,Code="HTTP-RES-03",ExternalAuthorityReference="HTTP-EXTERNAL-03",Reason="Synthetic supersession"};
+            var superseding=await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,supersedingInput,default);
+            Assert.Equal(GovernanceRevisionWriteStatus.Created,superseding.Status);
+            var regFinal=Assert.IsType<Guid>(superseding.ResolutionId);
+            using(var response=await UserRequest(HttpMethod.Get,regPath+"?resource=lineage&parentId="+regFinal,targetToken))
+            {
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                var rows=json.RootElement.GetProperty("rows").EnumerateArray().ToArray();
+                Assert.Equal(3,rows.Length);
+                Assert.Equal(regFinal,rows[2].GetProperty("id").GetGuid());
+                Assert.True(rows[2].GetProperty("is_current").GetBoolean());
+                Assert.Equal("supersession",rows[2].GetProperty("revision_kind").GetString());
+            }
+            var revokedRevisionInput=supersedingInput with {SourceRecordId=regFinal,ExpectedLineageVersion=3,ExpectedRecordVersion=1,Code="HTTP-RES-04"};
+            await Execute($"REVOKE EXECUTE ON FUNCTION public.apply_organization_governance_revision(text,text,uuid,uuid,uuid,integer,integer,text,jsonb,uuid) FROM {runtimeRole}");
+            Assert.Equal(GovernanceRevisionWriteStatus.Denied,
+                (await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revokedRevisionInput,default)).Status);
+            await Execute((await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"runtime-governance-revision-writes.sql")))
+                .Replace("msalawi_runtime",runtimeRole,StringComparison.Ordinal));
             foreach(var table in new[]{"organization_governance_bodies","organization_governance_meetings","organization_governance_resolutions","organization_governance_register_audit","organization_governance_revision_links"})
             {
                 await using var denied=new NpgsqlCommand("SELECT count(*) FROM public."+table,runtime);
@@ -1409,6 +1446,8 @@ public sealed partial class PostgresPersistenceTests
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,managerPath,valid,new { userId=target,active=false });
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,managerPath,valid,new { userId=target,active=false });
             await Execute("UPDATE organizations SET active=true WHERE id=@b");
+            Assert.Equal(GovernanceRevisionWriteStatus.Denied,
+                (await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revokedRevisionInput,default)).Status);
             await Expect(HttpStatusCode.Forbidden,accessB,targetToken);
             await Expect(HttpStatusCode.NoContent,accessA,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,staffPath,targetToken);
@@ -1722,6 +1761,13 @@ public sealed partial class PostgresPersistenceTests
 
             // Reapplying baseline must close execution again without changing the records.
             await Execute(privilegeScript.Replace("msalawi_runtime", runtimeRole, StringComparison.Ordinal));
+            Assert.Equal(GovernanceRevisionWriteStatus.Denied,
+                (await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revokedRevisionInput,default)).Status);
+            await using (var revisionPrivileges=new NpgsqlCommand("""
+                SELECT NOT has_function_privilege(current_user,'public.prepare_organization_governance_revision(text,text,uuid,uuid,uuid,uuid)','EXECUTE')
+                    AND NOT has_function_privilege(current_user,'public.apply_organization_governance_revision(text,text,uuid,uuid,uuid,integer,integer,text,jsonb,uuid)','EXECUTE')
+                """,runtime))
+                Assert.True(await revisionPrivileges.ExecuteScalarAsync() is true);
             Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, (await Assert.ThrowsAsync<PostgresException>(() =>
                 writer.CreateAsync(actor, "اختبار", "Denied after reset", default))).SqlState);
             var userWriter = new PlatformUserWriter(source);

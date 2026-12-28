@@ -299,6 +299,7 @@ BEGIN
             jsonb_build_object('code','RECOVERY-REVOKED','meetingId','a2200000-0000-4000-8000-000000000005',
                 'unitId','a2200000-0000-4000-8000-000000000003','date',(clock_timestamp() AT TIME ZONE 'UTC')::date+29,
                 'title','Denied','summary','Denied','externalAuthorityReference','SYNTHETIC-DENIED','reason','Revoked manager'),gen_random_uuid()) IS NOT NULL
+        OR has_function_privilege('msalawi_runtime','public.prepare_organization_governance_revision(text,text,uuid,uuid,uuid,uuid)','EXECUTE')
         OR has_function_privilege('msalawi_runtime','public.apply_organization_governance_revision(text,text,uuid,uuid,uuid,integer,integer,text,jsonb,uuid)','EXECUTE')
         OR has_table_privilege('msalawi_runtime','public.organization_governance_revision_links','SELECT')
         OR has_table_privilege('msalawi_runtime','public.organization_governance_revision_links','INSERT')
@@ -329,7 +330,7 @@ fi
 psql -X -q -U "$migrator" -d "$target_db" -v ON_ERROR_STOP=1 <<'SQL'
 DO $verify$
 BEGIN
-    IF NOT EXISTS(SELECT 1 FROM public."__EFMigrationsHistory" WHERE "MigrationId"='20261228002300_GovernanceRevisionReadModel') THEN
+    IF NOT EXISTS(SELECT 1 FROM public."__EFMigrationsHistory" WHERE "MigrationId"='20261228002400_GovernanceRevisionPreparation') THEN
         RAISE EXCEPTION 'Latest migration missing after restore';
     END IF;
     IF NOT EXISTS(SELECT 1 FROM public.organization_approval_requests r
@@ -348,6 +349,7 @@ BEGIN
     END IF;
     IF has_table_privilege('msalawi_runtime','public.organization_governance_revision_links','SELECT')
         OR has_table_privilege('msalawi_runtime','public.organization_governance_revision_links','INSERT')
+        OR has_function_privilege('msalawi_runtime','public.prepare_organization_governance_revision(text,text,uuid,uuid,uuid,uuid)','EXECUTE')
         OR has_function_privilege('msalawi_runtime','public.apply_organization_governance_revision(text,text,uuid,uuid,uuid,integer,integer,text,jsonb,uuid)','EXECUTE')
         OR has_table_privilege('msalawi_runtime','public.organization_governance_resolutions','SELECT')
         OR has_table_privilege('msalawi_runtime','public.organization_governance_register_audit','INSERT')
