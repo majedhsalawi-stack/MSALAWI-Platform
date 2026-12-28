@@ -1457,7 +1457,7 @@ public sealed partial class PostgresPersistenceTests
             using(var created=JsonDocument.Parse(await superseding.Content.ReadAsStringAsync()))
             {
                 regFinal=created.RootElement.GetProperty("id").GetGuid();
-                Assert.Equal(1,created.RootElement.EnumerateObject().Count());
+                Assert.Single(created.RootElement.EnumerateObject());
             }
             using(var conflict=JsonDocument.Parse(await supersessionConflict.Content.ReadAsStringAsync()))
                 Assert.Equal("governance_revision_conflict",conflict.RootElement.GetProperty("error").GetString());
