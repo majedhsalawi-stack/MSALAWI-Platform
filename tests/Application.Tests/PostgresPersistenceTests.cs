@@ -58,8 +58,10 @@ public sealed partial class PostgresPersistenceTests
             Assert.Contains("20261227001900_ApprovalMonitoring", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261228002000_ExecutiveLeadership", await db.Database.GetAppliedMigrationsAsync());
             Assert.Contains("20261228002100_GovernanceDecisionRegister", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Contains("20261228002200_GovernanceRevisionLinks", await db.Database.GetAppliedMigrationsAsync());
             await VerifyIdentityConstraints(connection);
             await VerifyRuntimePrivileges(connection);
+            await VerifyGovernanceRevisionPersistence(connection);
             Assert.Contains("20261203000300_AuditAppendOnly", await db.Database.GetAppliedMigrationsAsync());
             await new EfPersonRepository(db, new ActorContext()).AddAsync(person, default);
         }
@@ -130,6 +132,11 @@ public sealed partial class PostgresPersistenceTests
                 AND NOT has_table_privilege(current_user, 'public.platform_permission_grants', 'INSERT')
                 AND NOT has_table_privilege(current_user, 'public.platform_permission_grants', 'UPDATE')
                 AND NOT has_table_privilege(current_user, 'public.platform_permission_grants', 'DELETE')
+                AND NOT has_table_privilege(current_user, 'public.organization_governance_revision_links', 'SELECT')
+                AND NOT has_table_privilege(current_user, 'public.organization_governance_revision_links', 'INSERT')
+                AND NOT has_table_privilege(current_user, 'public.organization_governance_revision_links', 'UPDATE')
+                AND NOT has_table_privilege(current_user, 'public.organization_governance_revision_links', 'DELETE')
+                AND NOT has_function_privilege(current_user, 'public.apply_organization_governance_revision(text,text,uuid,uuid,uuid,integer,integer,text,jsonb,uuid)', 'EXECUTE')
             """, db, transaction);
         Assert.True(await check.ExecuteScalarAsync() is true);
         await Execute("SAVEPOINT denied_write");

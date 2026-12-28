@@ -137,7 +137,7 @@ fi
 psql -X -q -U "$migrator" -d "$target_db" -v ON_ERROR_STOP=1 <<'SQL'
 DO $verify$
 BEGIN
-    IF NOT EXISTS(SELECT 1 FROM public."__EFMigrationsHistory" WHERE "MigrationId"='20261228002100_GovernanceDecisionRegister') THEN
+    IF NOT EXISTS(SELECT 1 FROM public."__EFMigrationsHistory" WHERE "MigrationId"='20261228002200_GovernanceRevisionLinks') THEN
         RAISE EXCEPTION 'Latest migration missing after restore';
     END IF;
     IF NOT EXISTS(SELECT 1 FROM public.organization_approval_requests r
@@ -154,7 +154,10 @@ BEGIN
         OR (SELECT count(*) FROM public.organization_governance_register_audit WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>4 THEN
         RAISE EXCEPTION 'Restored governance register or ledger missing';
     END IF;
-    IF has_table_privilege('msalawi_runtime','public.organization_governance_resolutions','SELECT')
+    IF has_table_privilege('msalawi_runtime','public.organization_governance_revision_links','SELECT')
+        OR has_table_privilege('msalawi_runtime','public.organization_governance_revision_links','INSERT')
+        OR has_function_privilege('msalawi_runtime','public.apply_organization_governance_revision(text,text,uuid,uuid,uuid,integer,integer,text,jsonb,uuid)','EXECUTE')
+        OR has_table_privilege('msalawi_runtime','public.organization_governance_resolutions','SELECT')
         OR has_table_privilege('msalawi_runtime','public.organization_governance_register_audit','INSERT')
         OR NOT has_function_privilege('msalawi_runtime','public.read_organization_governance_register(text,text,uuid,text,uuid,integer)','EXECUTE')
         OR NOT has_function_privilege('msalawi_runtime','public.apply_organization_governance_register(text,text,uuid,text,uuid,integer,jsonb,uuid)','EXECUTE')
@@ -174,6 +177,11 @@ BEGIN
     BEGIN
         DELETE FROM public.organization_workforce_audit_events WHERE false;
         RAISE EXCEPTION 'Restored workforce journal accepted deletion';
+    EXCEPTION WHEN SQLSTATE '55000' THEN NULL;
+    END;
+    BEGIN
+        DELETE FROM public.organization_governance_revision_links WHERE false;
+        RAISE EXCEPTION 'Restored revision links accepted deletion';
     EXCEPTION WHEN SQLSTATE '55000' THEN NULL;
     END;
     BEGIN
