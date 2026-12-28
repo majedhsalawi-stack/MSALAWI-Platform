@@ -391,6 +391,26 @@ if (authenticationEnabled)
                 return Results.Forbid();
             }
         }).RequireAuthorization();
+        // Executive data is read-only and explicitly gated with the approval pilot.
+        app.MapGet("/api/organizations/{tenantId:guid}/executive-summary", async (
+            Guid tenantId,int? days,HttpContext http,IVerifiedIdentityContext identity,
+            OrganizationApprovalWorkflow workflow,CancellationToken cancellationToken) =>
+        {
+            http.Response.Headers.CacheControl="no-store";
+            var verified=identity.GetIdentity();
+            if (verified is null) return Results.Unauthorized();
+            var period=days??30;
+            if (tenantId==Guid.Empty || period is not (7 or 30 or 90)) return Results.BadRequest();
+            try
+            {
+                var result=await workflow.ExecutiveSummaryAsync(verified,tenantId,period,cancellationToken);
+                return result is null ? Results.Forbid() : Results.Content(result,"application/json");
+            }
+            catch(PostgresException error) when(error.SqlState==PostgresErrorCodes.InsufficientPrivilege)
+            {
+                return Results.Forbid();
+            }
+        }).RequireAuthorization();
         app.MapPost("/api/organizations/{tenantId:guid}/approval-workflow/policies", (
             Guid tenantId,ApprovalPolicyInput input,HttpContext http,IVerifiedIdentityContext identity,
             OrganizationApprovalWorkflow workflow,CancellationToken cancellationToken) =>

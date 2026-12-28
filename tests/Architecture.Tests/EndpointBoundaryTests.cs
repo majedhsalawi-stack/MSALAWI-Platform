@@ -73,6 +73,7 @@ public sealed class EndpointBoundaryTests
     [
         "GET /api/organizations/{tenantId:guid}/approval-workflow",
         "GET /api/organizations/{tenantId:guid}/approval-workflow/monitoring",
+        "GET /api/organizations/{tenantId:guid}/executive-summary",
         "POST /api/organizations/{tenantId:guid}/approval-workflow/policies",
         "PUT /api/organizations/{tenantId:guid}/approval-workflow/policies/{id:guid}/status",
         "POST /api/organizations/{tenantId:guid}/approval-workflow/delegations",

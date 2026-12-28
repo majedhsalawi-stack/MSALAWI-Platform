@@ -1043,16 +1043,41 @@ public sealed partial class PostgresPersistenceTests
             await Assert.ThrowsAsync<PostgresException>(()=>Execute("DELETE FROM public.organization_workforce_audit_events WHERE false"));
             // Approval policy, scoped time-limited delegation and three different actual actors.
             var apPath=$"/api/organizations/{tenantB.Value}/approval-workflow";
+            var executivePath=$"/api/organizations/{tenantB.Value}/executive-summary";
             var apPolicies=apPath+"/policies"; var apRequests=apPath+"/requests"; var apDelegations=apPath+"/delegations";
             await Expect(HttpStatusCode.NotFound,apPath,targetToken);
             await Expect(HttpStatusCode.NotFound,apPath+"/monitoring",targetToken);
+            await Expect(HttpStatusCode.NotFound,executivePath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,apPath+"/monitoring",targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,executivePath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,apPath,targetToken);
             await Execute((await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"runtime-organization-approvals.sql")))
                 .Replace("msalawi_runtime",runtimeRole,StringComparison.Ordinal));
             await UserExpect(HttpStatusCode.Unauthorized,HttpMethod.Get,apPath,null);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,apPath,valid);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,$"/api/organizations/{tenantA.Value}/approval-workflow",targetToken);
+            await UserExpect(HttpStatusCode.Unauthorized,HttpMethod.Get,executivePath,null);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,executivePath,valid);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,$"/api/organizations/{tenantA.Value}/executive-summary",targetToken);
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Get,executivePath+"?days=8",targetToken);
+            async Task<JsonDocument> ExecutiveView(string query="")
+            {
+                using var response=await UserRequest(HttpMethod.Get,executivePath+query,targetToken);
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                Assert.True(response.Headers.CacheControl?.NoStore??false);
+                var json=await response.Content.ReadAsStringAsync();
+                Assert.DoesNotContain("requesterId",json,StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("assigneeId",json,StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("HTTP administrative request",json,StringComparison.Ordinal);
+                return JsonDocument.Parse(json);
+            }
+            using(var view=await ExecutiveView("?days=7"))
+            {
+                var root=view.RootElement;
+                Assert.Equal(7,root.GetProperty("daily").GetArrayLength());
+                Assert.Equal(0,root.GetProperty("period").GetProperty("closedSample").GetInt32());
+                Assert.Equal(JsonValueKind.Null,root.GetProperty("period").GetProperty("medianClosureHours").ValueKind);
+            }
             var apDelegate=Guid.NewGuid();
             await Execute($"INSERT INTO user_accounts(id,issuer,subject) VALUES ('{apDelegate}',@issuer,'{apDelegate}')");
             var apDelegateToken=Token(apDelegate.ToString());
@@ -1114,6 +1139,18 @@ public sealed partial class PostgresPersistenceTests
                 Assert.Equal(1,view.RootElement.GetProperty("filteredTotal").GetInt32());
                 Assert.Equal(1,view.RootElement.GetProperty("metrics").GetProperty("overdue").GetInt32());
             }
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,executivePath,staffToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,executivePath,apDelegateToken);
+            using(var view=await ExecutiveView("?days=7"))
+            {
+                var root=view.RootElement;
+                Assert.Equal(1,root.GetProperty("queue").GetProperty("awaitingReview").GetInt32());
+                Assert.Equal(1,root.GetProperty("queue").GetProperty("overdue").GetInt32());
+                Assert.Equal(1,root.GetProperty("period").GetProperty("submitted").GetInt32());
+                Assert.Equal(1,root.GetProperty("organization").GetProperty("activePolicies").GetInt32());
+                Assert.Equal(0,root.GetProperty("organization").GetProperty("blockedPolicies").GetInt32());
+                Assert.Equal("UTC",root.GetProperty("timeZone").GetString());
+            }
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,apDecision,targetToken,DecisionBody("reviewed",1));
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,apDecision,staffToken,DecisionBody("reviewed",1));
             await UserExpect(HttpStatusCode.Conflict,HttpMethod.Put,apDecision,profileToken,DecisionBody("approved",1));
@@ -1140,6 +1177,8 @@ public sealed partial class PostgresPersistenceTests
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,wfPositions+"/"+apApproverPosition+"/assignment",targetToken,AssignmentBody(2,null));
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,wfPositions+"/"+apApproverPosition+"/assignment",targetToken,AssignmentBody(3,apDelegate));
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,apDecision,apDelegateToken,DecisionBody("approved",2));
+            using(var view=await ExecutiveView())
+                Assert.Equal(1,view.RootElement.GetProperty("organization").GetProperty("blockedPolicies").GetInt32());
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,wfPositions+"/"+apApproverPosition+"/assignment",targetToken,AssignmentBody(4,null));
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,wfPositions+"/"+apApproverPosition+"/assignment",targetToken,AssignmentBody(5,profileId));
             var apDecisions=await Task.WhenAll(UserRequest(HttpMethod.Put,apDecision,profileToken,DecisionBody("approved",2,"Approved A")),
@@ -1193,6 +1232,22 @@ public sealed partial class PostgresPersistenceTests
             {
                 await Execute("DROP TRIGGER test_http_approval_audit_failure ON organization_approval_audit_events; DROP FUNCTION test_http_reject_approval_audit();");
             }
+            // Executive counts come from journal events, not direct table fixtures or a paginated queue.
+            using(var view=await ExecutiveView("?days=90"))
+            {
+                var root=view.RootElement; var period=root.GetProperty("period");
+                Assert.Equal(90,root.GetProperty("daily").GetArrayLength());
+                Assert.Equal(2,period.GetProperty("submitted").GetInt32());
+                Assert.Equal(1,period.GetProperty("approved").GetInt32());
+                Assert.Equal(1,period.GetProperty("returned").GetInt32());
+                Assert.Equal(2,period.GetProperty("closedSample").GetInt32());
+                Assert.True(period.GetProperty("medianClosureHours").GetDouble()>=12.5);
+                var daily=root.GetProperty("daily").EnumerateArray().ToArray();
+                Assert.Equal(2,daily.Sum(x=>x.GetProperty("submitted").GetInt32()));
+                Assert.Equal(1,daily.Sum(x=>x.GetProperty("approved").GetInt32()));
+                Assert.Equal(1,daily.Sum(x=>x.GetProperty("returned").GetInt32()));
+                Assert.Equal(0,root.GetProperty("queue").GetProperty("overdue").GetInt32());
+            }
             // Pagination and literal search are exercised with synthetic aged queue fixtures.
             using(var view=await MonitorView(targetToken,"?state=approved"))
             {
@@ -1243,6 +1298,7 @@ public sealed partial class PostgresPersistenceTests
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,governancePath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,apPath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,monitorPath,targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,executivePath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Post,apRequests,targetToken,RequestBody());
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,wfPath,targetToken);
             await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Put,wfAssignment,targetToken,AssignmentBody(4,target));

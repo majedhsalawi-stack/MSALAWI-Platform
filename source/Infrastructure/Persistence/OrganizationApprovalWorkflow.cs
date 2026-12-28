@@ -35,6 +35,16 @@ public sealed class OrganizationApprovalWorkflow(NpgsqlDataSource dataSource)
         return await cmd.ExecuteScalarAsync(cancellationToken) as string;
     }
 
+    public async Task<string?> ExecutiveSummaryAsync(VerifiedIdentity identity,Guid tenant,int days,CancellationToken cancellationToken)
+    {
+        await using var cmd=dataSource.CreateCommand("""
+            SELECT public.read_organization_executive_summary(@issuer,@subject,@tenant,@days)::text
+            """);
+        AddIdentity(cmd,identity,tenant);
+        cmd.Parameters.AddWithValue("days",days);
+        return await cmd.ExecuteScalarAsync(cancellationToken) as string;
+    }
+
     public async Task<Guid?> ApplyAsync(VerifiedIdentity identity,Guid tenant,string operation,Guid id,int? revision,object input,CancellationToken cancellationToken)
     {
         await using var cmd=dataSource.CreateCommand("""

@@ -137,7 +137,7 @@ fi
 psql -X -q -U "$migrator" -d "$target_db" -v ON_ERROR_STOP=1 <<'SQL'
 DO $verify$
 BEGIN
-    IF NOT EXISTS(SELECT 1 FROM public."__EFMigrationsHistory" WHERE "MigrationId"='20261227001900_ApprovalMonitoring') THEN
+    IF NOT EXISTS(SELECT 1 FROM public."__EFMigrationsHistory" WHERE "MigrationId"='20261228002000_ExecutiveLeadership') THEN
         RAISE EXCEPTION 'Latest migration missing after restore';
     END IF;
     IF NOT EXISTS(SELECT 1 FROM public.organization_approval_requests r
@@ -151,7 +151,8 @@ BEGIN
         OR has_table_privilege('msalawi_runtime','public.organization_approval_audit_events','INSERT')
         OR has_table_privilege('msalawi_runtime','public.organization_position_occupancies','SELECT')
         OR has_table_privilege('msalawi_runtime','public.organization_units','UPDATE')
-        OR NOT has_function_privilege('msalawi_runtime','public.read_organization_approval_monitoring(text,text,uuid,text,text,text,integer)','EXECUTE') THEN
+        OR NOT has_function_privilege('msalawi_runtime','public.read_organization_approval_monitoring(text,text,uuid,text,text,text,integer)','EXECUTE')
+        OR NOT has_function_privilege('msalawi_runtime','public.read_organization_executive_summary(text,text,uuid,integer)','EXECUTE') THEN
         RAISE EXCEPTION 'Restored restricted login boundary differs';
     END IF;
     BEGIN
@@ -178,6 +179,10 @@ BEGIN
         '99999999-9999-4999-8999-999999999999','22222222-2222-4222-8222-222222222222',
         'all','all',NULL,0) IS NOT NULL THEN
         RAISE EXCEPTION 'Revoked manager regained access after restore';
+    END IF;
+    IF public.read_organization_executive_summary('https://identity.msalawi.test:8443/realms/msalawi-e2e',
+        '99999999-9999-4999-8999-999999999999','22222222-2222-4222-8222-222222222222',7) IS NOT NULL THEN
+        RAISE EXCEPTION 'Revoked manager regained executive access after restore';
     END IF;
     BEGIN
         PERFORM count(*) FROM public.organization_approval_requests;

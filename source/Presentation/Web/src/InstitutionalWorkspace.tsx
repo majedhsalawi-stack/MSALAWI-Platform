@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { OrganizationStaff } from './OrganizationStaff'
 import { OrganizationRoleProfiles } from './OrganizationRoleProfiles'
 import { OrganizationUnitManager } from './OrganizationUnitManager'
+import { ExecutiveLeadership } from './ExecutiveLeadership'
 import { ApprovalMonitoring } from './ApprovalMonitoring'
 import { OrganizationApprovalWorkflow } from './OrganizationApprovalWorkflow'
 import { OrganizationWorkforceManager } from './OrganizationWorkforceManager'
@@ -47,6 +48,7 @@ export function InstitutionalWorkspace({client, lang}: {client: Client; lang: La
       {state.data.map(org => <option key={org.id} value={org.id}>{lang === 'ar' ? org.nameAr : org.nameEn}</option>)}
     </select></label>
     {tenant && <>
+      <ExecutiveLeadership key={"executive-"+tenant} client={client} tenant={tenant} lang={lang} refreshKey={directoryRevision}/>
       <div className="directory-tabs">{resources.map(r => <button key={r} aria-pressed={r === resource} onClick={() => setResource(r)}>{t[r]}</button>)}</div>
       <Directory key={tenant+':'+directoryRevision} client={client} tenant={tenant} resource={resource} lang={lang}/>
       <OrganizationUnitManager key={"units-"+tenant} client={client} tenant={tenant} lang={lang} onChanged={()=>setDirectoryRevision(v=>v+1)}/>

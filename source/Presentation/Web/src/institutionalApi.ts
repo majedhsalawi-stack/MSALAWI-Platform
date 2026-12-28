@@ -47,6 +47,15 @@ export interface ApprovalSnapshot {snapshotAt:string;isManager:boolean;canWrite:
 export type ApprovalMonitorScope='all'|'actionable'|'mine'
 export interface ApprovalMonitorRow {id:string;policyCode:string;subject:string;details:string;state:ApprovalState;revision:number;createdAt:string;stageStartedAt:string|null;ageHours:number|null;overdue:boolean;canReview:boolean;canApprove:boolean;reviewNote:string|null;decisionNote:string|null}
 export interface ApprovalMonitorSnapshot {snapshotAt:string;isManager:boolean;canWrite:boolean;pageSize:number;offset:number;thresholdHours:number;filteredTotal:number;metrics:{visibleTotal:number;awaitingReview:number;awaitingApproval:number;approved:number;returned:number;rejected:number;overdue:number;actionable:number};rows:ApprovalMonitorRow[]}
+export type ExecutivePeriod=7|30|90
+export interface ExecutiveDaily {date:string;submitted:number;reviewed:number;approved:number;returned:number;rejected:number}
+export interface ExecutiveSummary {
+  snapshotAt:string;periodDays:ExecutivePeriod;startDate:string;timeZone:'UTC';thresholdHours:number
+  organization:{activeUnits:number;eligibleMembers:number;activePositions:number;readyPositions:number;unreadyPositions:number;activePolicies:number;blockedPolicies:number}
+  queue:{awaitingReview:number;awaitingApproval:number;overdue:number}
+  period:{submitted:number;reviewed:number;approved:number;returned:number;rejected:number;closedSample:number;medianClosureHours:number|null}
+  daily:ExecutiveDaily[]
+}
 export class ApiError extends Error {
   constructor(public readonly status: number) { super('API request failed: ' + status) }
 }
@@ -93,6 +102,8 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
   function workforce(tenant:string) { return '/api/organizations/'+organizationId(tenant)+'/workforce-management' }
   function approvals(tenant:string){return '/api/organizations/'+organizationId(tenant)+'/approval-workflow'}
   return {
+    executiveSummary:(tenant:string,days:ExecutivePeriod,signal?:AbortSignal)=>
+      read<ExecutiveSummary>('/api/organizations/'+organizationId(tenant)+'/executive-summary?'+new URLSearchParams({days:String(days)}).toString(),signal),
     approvalMonitoring:(tenant:string,scope:ApprovalMonitorScope,state:'all'|ApprovalState,query:string,offset:number,signal?:AbortSignal)=>
       read<ApprovalMonitorSnapshot>(approvals(tenant)+'/monitoring?'+new URLSearchParams({scope,state,query,offset:String(offset)}).toString(),signal),
     approvalWorkflow:(tenant:string,signal?:AbortSignal)=>read<ApprovalSnapshot>(approvals(tenant),signal),

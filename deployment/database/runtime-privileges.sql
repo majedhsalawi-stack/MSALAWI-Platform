@@ -43,4 +43,5 @@ REVOKE ALL ON TABLE public.organization_approval_policies,public.organization_ap
 REVOKE ALL ON FUNCTION public.read_organization_approvals(text,text,uuid) FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON FUNCTION public.apply_organization_approval(text,text,uuid,text,uuid,integer,jsonb,uuid) FROM PUBLIC, msalawi_runtime;
 REVOKE ALL ON FUNCTION public.read_organization_approval_monitoring(text,text,uuid,text,text,text,integer) FROM PUBLIC, msalawi_runtime;
+REVOKE ALL ON FUNCTION public.read_organization_executive_summary(text,text,uuid,integer) FROM PUBLIC, msalawi_runtime;
 COMMIT;
