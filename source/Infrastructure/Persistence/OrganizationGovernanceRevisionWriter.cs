@@ -6,7 +6,7 @@ using NpgsqlTypes;
 
 namespace MSALAWI.Infrastructure.Persistence;
 
-// Internal, opt-in persistence candidate. No HTTP route or DI registration yet.
+// Opt-in persistence candidate. The API independently requires its explicit configuration gate.
 // The database independently rechecks authority and versions under its locks;
 // the preparation snapshot is never treated as an authorization token.
 public sealed class OrganizationGovernanceRevisionWriter(NpgsqlDataSource dataSource)

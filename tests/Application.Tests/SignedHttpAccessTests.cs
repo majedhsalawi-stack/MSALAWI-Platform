@@ -1313,14 +1313,79 @@ public sealed partial class PostgresPersistenceTests
             var revisionInput=new GovernanceRevisionWriteInput(regResolution,1,3,GovernanceRevisionKind.Correction,
                 regMeeting,wfUnit,today," http-res-02 ","Corrected synthetic resolution","Synthetic revised record",
                 "HTTP-EXTERNAL-02","Synthetic reference correction");
+
+            // Separate route configuration, default-disabled register host, and real
+            // signed tokens; database privileges are independently granted below.
+            using var revisionHost=writable.WithWebHostBuilder(builder=>
+                builder.UseSetting("Organization:GovernanceRevisionWritesEnabled","true"));
+            using var revisionClient=revisionHost.CreateClient(new WebApplicationFactoryClientOptions
+                {BaseAddress=new Uri("https://localhost"),AllowAutoRedirect=false});
+            string RevisionPath(Guid id,Guid? tenant=null)=>
+                $"/api/organizations/{tenant??tenantB.Value}/governance-register/resolutions/{id}/revisions";
+            Dictionary<string,object?> RevisionBody(GovernanceRevisionWriteInput input,bool? confirmed=true)=>new()
+            {
+                ["expectedLineageVersion"]=input.ExpectedLineageVersion,["expectedRecordVersion"]=input.ExpectedRecordVersion,
+                ["kind"]=input.Kind==GovernanceRevisionKind.Correction?"correction":"supersession",
+                ["meetingId"]=input.MeetingId,["unitId"]=input.ResponsibleUnitId,["date"]=input.DueDate,
+                ["code"]=input.Code,["title"]=input.Title,["summary"]=input.DecisionText,
+                ["externalAuthorityReference"]=input.ExternalAuthorityReference,["reason"]=input.Reason,["confirmed"]=confirmed
+            };
+            async Task<HttpResponseMessage> RevisionRequest(HttpMethod method,string path,string? token,object? body=null,HttpClient? host=null)
+            {
+                using var request=new HttpRequestMessage(method,path);
+                if(token is not null)request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",token);
+                if(body is not null)request.Content=JsonContent.Create(body);
+                return await (host??revisionClient).SendAsync(request);
+            }
+            async Task RevisionExpect(HttpStatusCode expected,string path,string? token,object body,HttpClient? host=null)
+            {
+                using var response=await RevisionRequest(HttpMethod.Post,path,token,body,host);
+                Assert.Equal(expected,response.StatusCode);
+            }
+            async Task RevisionCapability(bool expected,HttpClient? host=null,string? path=null)
+            {
+                using var response=await RevisionRequest(HttpMethod.Get,path??regPath+"?resource=resolutions&parentId="+regMeeting,targetToken,null,host);
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                Assert.True(response.Headers.CacheControl?.NoStore??false);
+                using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                Assert.Equal(expected,json.RootElement.GetProperty("canRevise").GetBoolean());
+            }
+            using(var isolatedHost=factory.WithWebHostBuilder(builder=>
+                builder.UseSetting("Organization:GovernanceRevisionWritesEnabled","true")))
+            using(var isolatedClient=isolatedHost.CreateClient(new WebApplicationFactoryClientOptions
+                {BaseAddress=new Uri("https://localhost"),AllowAutoRedirect=false}))
+                await RevisionExpect(HttpStatusCode.NotFound,RevisionPath(regResolution),targetToken,RevisionBody(revisionInput),isolatedClient);
+            await RevisionCapability(false,writeClient);
+            await RevisionCapability(false);
+            await RevisionExpect(HttpStatusCode.NotFound,RevisionPath(regResolution),targetToken,RevisionBody(revisionInput),writeClient);
+            await RevisionExpect(HttpStatusCode.Unauthorized,RevisionPath(regResolution),null,RevisionBody(revisionInput));
+            await RevisionExpect(HttpStatusCode.Unauthorized,RevisionPath(regResolution),Token(newSubject,key:wrongKey),RevisionBody(revisionInput));
+            await RevisionExpect(HttpStatusCode.Forbidden,RevisionPath(regResolution),targetToken,RevisionBody(revisionInput));
+
             Assert.Equal(GovernanceRevisionWriteStatus.Denied,
                 (await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revisionInput,default)).Status);
             // A preparation grant alone never permits persistence.
             await Execute($"GRANT EXECUTE ON FUNCTION public.prepare_organization_governance_revision(text,text,uuid,uuid,uuid,uuid) TO {runtimeRole}");
+            await RevisionCapability(false);
+            await RevisionExpect(HttpStatusCode.Forbidden,RevisionPath(regResolution),targetToken,RevisionBody(revisionInput));
             Assert.Equal(GovernanceRevisionWriteStatus.Denied,
                 (await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revisionInput,default)).Status);
             await Execute((await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"runtime-governance-revision-writes.sql")))
                 .Replace("msalawi_runtime",runtimeRole,StringComparison.Ordinal));
+            await RevisionCapability(true);
+            await RevisionCapability(false,writeClient);
+            await RevisionExpect(HttpStatusCode.NotFound,RevisionPath(regResolution),targetToken,RevisionBody(revisionInput),writeClient);
+            await RevisionExpect(HttpStatusCode.Forbidden,RevisionPath(regResolution),staffToken,RevisionBody(revisionInput));
+            await RevisionExpect(HttpStatusCode.Forbidden,RevisionPath(regResolution,tenantA.Value),targetToken,RevisionBody(revisionInput));
+            await RevisionExpect(HttpStatusCode.Forbidden,RevisionPath(Guid.NewGuid()),targetToken,RevisionBody(revisionInput));
+            await RevisionExpect(HttpStatusCode.Forbidden,RevisionPath(regResolution),targetToken,RevisionBody(revisionInput with {MeetingId=Guid.NewGuid()}));
+            await RevisionExpect(HttpStatusCode.BadRequest,RevisionPath(regResolution),targetToken,RevisionBody(revisionInput,false));
+            var unconfirmedBody=RevisionBody(revisionInput);unconfirmedBody.Remove("confirmed");
+            await RevisionExpect(HttpStatusCode.BadRequest,RevisionPath(regResolution),targetToken,unconfirmedBody);
+            var forgedBody=RevisionBody(revisionInput);forgedBody["actorId"]=target;forgedBody["tenantId"]=tenantA.Value;
+            await RevisionExpect(HttpStatusCode.BadRequest,RevisionPath(regResolution),targetToken,forgedBody);
+            await RevisionExpect(HttpStatusCode.BadRequest,RevisionPath(regResolution),targetToken,RevisionBody(revisionInput with {Reason=" "}));
+            await RevisionExpect(HttpStatusCode.BadRequest,RevisionPath(regResolution),targetToken,RevisionBody(revisionInput with {DueDate=today.AddDays(-1)}));
             Assert.Equal(GovernanceRevisionWriteStatus.Denied,
                 (await revisionWriter.CreateAsync(new MSALAWI.Application.Access.VerifiedIdentity(TestIssuer,staffId.ToString()),tenantB.Value,revisionInput,default)).Status);
             Assert.Equal(GovernanceRevisionWriteStatus.Denied,
@@ -1378,9 +1443,27 @@ public sealed partial class PostgresPersistenceTests
             }
             var supersedingInput=revisionInput with {SourceRecordId=regCorrected,ExpectedLineageVersion=2,ExpectedRecordVersion=1,
                 Kind=GovernanceRevisionKind.Supersession,Code="HTTP-RES-03",ExternalAuthorityReference="HTTP-EXTERNAL-03",Reason="Synthetic supersession"};
-            var superseding=await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,supersedingInput,default);
-            Assert.Equal(GovernanceRevisionWriteStatus.Created,superseding.Status);
-            var regFinal=Assert.IsType<Guid>(superseding.ResolutionId);
+            // The new endpoint goes through real JWT validation and the writer.
+            // Requests using a historical predecessor conflict, even with valid grants.
+            await RevisionExpect(HttpStatusCode.Conflict,RevisionPath(regResolution),targetToken,RevisionBody(revisionInput));
+            var supersessionRace=await Task.WhenAll(
+                RevisionRequest(HttpMethod.Post,RevisionPath(regCorrected),targetToken,RevisionBody(supersedingInput)),
+                RevisionRequest(HttpMethod.Post,RevisionPath(regCorrected),targetToken,RevisionBody(supersedingInput)));
+            var superseding=Assert.Single(supersessionRace,x=>x.StatusCode==HttpStatusCode.Created);
+            var supersessionConflict=Assert.Single(supersessionRace,x=>x.StatusCode==HttpStatusCode.Conflict);
+            Assert.True(superseding.Headers.CacheControl?.NoStore??false);
+            Assert.True(supersessionConflict.Headers.CacheControl?.NoStore??false);
+            Guid regFinal;
+            using(var created=JsonDocument.Parse(await superseding.Content.ReadAsStringAsync()))
+            {
+                regFinal=created.RootElement.GetProperty("id").GetGuid();
+                Assert.Equal(1,created.RootElement.EnumerateObject().Count());
+            }
+            using(var conflict=JsonDocument.Parse(await supersessionConflict.Content.ReadAsStringAsync()))
+                Assert.Equal("governance_revision_conflict",conflict.RootElement.GetProperty("error").GetString());
+            Assert.Equal(regPath+"?resource=lineage&parentId="+regFinal,superseding.Headers.Location?.ToString());
+            foreach(var response in supersessionRace)response.Dispose();
+            await RevisionCapability(false,path:regPath+"?resource=lineage&parentId="+regFinal);
             using(var response=await UserRequest(HttpMethod.Get,regPath+"?resource=lineage&parentId="+regFinal,targetToken))
             {
                 Assert.Equal(HttpStatusCode.OK,response.StatusCode);
@@ -1393,6 +1476,8 @@ public sealed partial class PostgresPersistenceTests
             }
             var revokedRevisionInput=supersedingInput with {SourceRecordId=regFinal,ExpectedLineageVersion=3,ExpectedRecordVersion=1,Code="HTTP-RES-04"};
             await Execute($"REVOKE EXECUTE ON FUNCTION public.apply_organization_governance_revision(text,text,uuid,uuid,uuid,integer,integer,text,jsonb,uuid) FROM {runtimeRole}");
+            await RevisionCapability(false);
+            await RevisionExpect(HttpStatusCode.Forbidden,RevisionPath(regFinal),targetToken,RevisionBody(revokedRevisionInput));
             Assert.Equal(GovernanceRevisionWriteStatus.Denied,
                 (await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revokedRevisionInput,default)).Status);
             await Execute((await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"runtime-governance-revision-writes.sql")))
@@ -1446,6 +1531,7 @@ public sealed partial class PostgresPersistenceTests
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,managerPath,valid,new { userId=target,active=false });
             await UserExpect(HttpStatusCode.NoContent,HttpMethod.Put,managerPath,valid,new { userId=target,active=false });
             await Execute("UPDATE organizations SET active=true WHERE id=@b");
+            await RevisionExpect(HttpStatusCode.Forbidden,RevisionPath(regFinal),targetToken,RevisionBody(revokedRevisionInput));
             Assert.Equal(GovernanceRevisionWriteStatus.Denied,
                 (await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revokedRevisionInput,default)).Status);
             await Expect(HttpStatusCode.Forbidden,accessB,targetToken);
@@ -1761,6 +1847,7 @@ public sealed partial class PostgresPersistenceTests
 
             // Reapplying baseline must close execution again without changing the records.
             await Execute(privilegeScript.Replace("msalawi_runtime", runtimeRole, StringComparison.Ordinal));
+            await RevisionExpect(HttpStatusCode.Forbidden,RevisionPath(regFinal),targetToken,RevisionBody(revokedRevisionInput));
             Assert.Equal(GovernanceRevisionWriteStatus.Denied,
                 (await revisionWriter.CreateAsync(revisionIdentity,tenantB.Value,revokedRevisionInput,default)).Status);
             await using (var revisionPrivileges=new NpgsqlCommand("""

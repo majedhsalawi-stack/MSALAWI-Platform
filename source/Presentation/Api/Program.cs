@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using MSALAWI.Application.Access;
+using MSALAWI.Application.Governance;
+using System.Text.Json.Serialization;
 using MSALAWI.Presentation.Api.Security;
 using Npgsql;
 using MSALAWI.Application;
@@ -21,6 +23,9 @@ builder.Services.AddScoped<CreatePersonHandler>();
 builder.Services.AddProblemDetails();
 
 var authenticationEnabled = builder.Configuration.GetValue<bool>("Authentication:Enabled");
+var governanceRegisterEnabled = builder.Configuration.GetValue<bool>("Organization:GovernanceRegisterEnabled");
+var governanceRevisionWritesEnabled = governanceRegisterEnabled &&
+    builder.Configuration.GetValue<bool>("Organization:GovernanceRevisionWritesEnabled");
 if (authenticationEnabled)
 {
     builder.Services.AddInstitutionalAuthentication(builder.Configuration);
@@ -44,6 +49,8 @@ if (authenticationEnabled)
     builder.Services.AddScoped<OrganizationWorkforceManagement>();
     builder.Services.AddScoped<OrganizationApprovalWorkflow>();
     builder.Services.AddScoped<OrganizationGovernanceRegister>();
+    if (governanceRevisionWritesEnabled)
+        builder.Services.AddScoped<OrganizationGovernanceRevisionWriter>();
     builder.Services.AddScoped<JobTitleDirectory>();
     builder.Services.AddScoped<PositionDirectory>();
 }
@@ -351,7 +358,7 @@ if (authenticationEnabled)
             SaveWorkforce(tenantId,id,input.Change(),false,http,identity,manager,cancellationToken)).RequireAuthorization();
     }
 
-    if (builder.Configuration.GetValue<bool>("Organization:GovernanceRegisterEnabled"))
+    if (governanceRegisterEnabled)
     {
         app.MapGet("/api/organizations/{tenantId:guid}/governance-register",async(
             Guid tenantId,string? resource,Guid? parentId,int? offset,HttpContext http,IVerifiedIdentityContext identity,
@@ -364,7 +371,7 @@ if (authenticationEnabled)
             if(tenantId==Guid.Empty||target is not ("bodies" or "meetings" or "resolutions" or "audit" or "lineage")
                 ||start is <0 or >10000||parentId==Guid.Empty||(target!="bodies")!=(parentId is not null))return Results.BadRequest();
             try{
-                var data=await register.ReadAsync(verified,tenantId,target,parentId,start,cancellationToken);
+                var data=await register.ReadAsync(verified,tenantId,target,parentId,start,cancellationToken,governanceRevisionWritesEnabled);
                 return data is null?Results.Forbid():Results.Content(data,"application/json");
             }catch(PostgresException error) when(error.SqlState=="42501"){return Results.Forbid();}
         }).RequireAuthorization();
@@ -380,6 +387,14 @@ if (authenticationEnabled)
         app.MapPut("/api/organizations/{tenantId:guid}/governance-register/resolutions/{id:guid}/progress",(
             Guid tenantId,Guid id,GovernanceProgressInput input,HttpContext http,IVerifiedIdentityContext identity,OrganizationGovernanceRegister register,CancellationToken ct)=>
             SaveGovernanceRegister(tenantId,"progress",id,input.Revision,input,input.IsValid(),false,http,identity,register,ct)).RequireAuthorization();
+
+        // An independent opt-in is required, in addition to the register itself.
+        // Only the synthetic test host enables this candidate and its database grants.
+        if (governanceRevisionWritesEnabled)
+            app.MapPost("/api/organizations/{tenantId:guid}/governance-register/resolutions/{id:guid}/revisions",(
+                Guid tenantId,Guid id,GovernanceRevisionHttpInput input,HttpContext http,IVerifiedIdentityContext identity,
+                OrganizationGovernanceRevisionWriter writer,CancellationToken ct)=>
+                CreateGovernanceRevision(tenantId,id,input,http,identity,writer,ct)).RequireAuthorization();
     }
 
     if (builder.Configuration.GetValue<bool>("Organization:ApprovalWorkflowEnabled"))
@@ -643,6 +658,27 @@ static async Task<IResult> SaveGovernanceRegister(Guid tenant,string operation,G
     }
 }
 
+static async Task<IResult> CreateGovernanceRevision(Guid tenant,Guid source,GovernanceRevisionHttpInput input,
+    HttpContext http,IVerifiedIdentityContext identity,OrganizationGovernanceRevisionWriter writer,CancellationToken ct)
+{
+    http.Response.Headers.CacheControl="no-store";
+    var verified=identity.GetIdentity();
+    if(verified is null)return Results.Unauthorized();
+    if(tenant==Guid.Empty||source==Guid.Empty||!input.IsValid())
+        return Results.BadRequest(new{error="governance_revision_invalid"});
+
+    var result=await writer.CreateAsync(verified,tenant,input.ToWriteInput(source),ct);
+    return result.Status switch
+    {
+        GovernanceRevisionWriteStatus.Created when result.ResolutionId is Guid newId =>
+            Results.Created($"/api/organizations/{tenant}/governance-register?resource=lineage&parentId={newId}",new{id=newId}),
+        GovernanceRevisionWriteStatus.Denied => Results.Forbid(),
+        GovernanceRevisionWriteStatus.Invalid => Results.BadRequest(new{error="governance_revision_invalid"}),
+        GovernanceRevisionWriteStatus.Conflict => Results.Conflict(new{error="governance_revision_conflict"}),
+        _ => Results.Problem(statusCode:500)
+    };
+}
+
 // Exposes the entry point to WebApplicationFactory without changing authentication.
 public partial class Program { }
 
@@ -726,4 +762,22 @@ internal sealed record GovernanceResolutionInput(Guid? MeetingId,Guid? UnitId,st
 internal sealed record GovernanceProgressInput(int? Revision,int? Progress,string? Note)
 {
     public bool IsValid()=>Revision is >0&&Progress is >=1 and <=100&&GovernanceFields.Text(Note,500,3);
+}
+
+// Only proposed content and optimistic versions are accepted. IDs of the tenant
+// and predecessor come from the route; the persisted actor comes from verified
+// identity and live database membership. Confirmation is not legal approval.
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record GovernanceRevisionHttpInput(
+    int? ExpectedLineageVersion,int? ExpectedRecordVersion,string? Kind,Guid? MeetingId,Guid? UnitId,
+    DateOnly? Date,string? Code,string? Title,string? Summary,string? ExternalAuthorityReference,string? Reason,bool? Confirmed)
+{
+    public bool IsValid()=>Confirmed is true&&ExpectedLineageVersion is >0&&ExpectedRecordVersion is >0
+        &&Kind is ("correction" or "supersession")&&GovernanceFields.Id(MeetingId)&&GovernanceFields.Id(UnitId)&&Date is not null
+        &&GovernanceFields.Text(Code,80)&&GovernanceFields.Text(Title,160)&&GovernanceFields.Text(Summary,2000)
+        &&GovernanceFields.Text(ExternalAuthorityReference,160,3)&&GovernanceFields.Text(Reason,500,3);
+
+    public GovernanceRevisionWriteInput ToWriteInput(Guid source)=>new(source,ExpectedLineageVersion!.Value,ExpectedRecordVersion!.Value,
+        Kind=="correction"?GovernanceRevisionKind.Correction:GovernanceRevisionKind.Supersession,MeetingId!.Value,UnitId!.Value,
+        Date!.Value,Code,Title,Summary,ExternalAuthorityReference,Reason);
 }
