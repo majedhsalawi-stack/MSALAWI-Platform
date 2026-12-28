@@ -13,7 +13,7 @@ public sealed class OrganizationGovernanceRegister(NpgsqlDataSource dataSource)
     {
         await using var cmd=dataSource.CreateCommand("""
             SELECT (public.read_organization_governance_register(@issuer,@subject,@tenant,@resource,@parent,@offset)
-                || jsonb_build_object('canWrite',has_function_privilege(current_user,
+                || jsonb_build_object('canWrite',@resource <> 'lineage' AND has_function_privilege(current_user,
                     'public.apply_organization_governance_register(text,text,uuid,text,uuid,integer,jsonb,uuid)','EXECUTE')))::text
             """);
         Identity(cmd,identity,tenant);

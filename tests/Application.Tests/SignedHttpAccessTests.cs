@@ -1304,7 +1304,63 @@ public sealed partial class PostgresPersistenceTests
                 Assert.Equal(50,rows[0].GetProperty("before_state").GetProperty("progress").GetInt32());
                 Assert.Equal(100,rows[0].GetProperty("after_state").GetProperty("progress").GetInt32());
             }
-            foreach(var table in new[]{"organization_governance_bodies","organization_governance_meetings","organization_governance_resolutions","organization_governance_register_audit"})
+            // A synthetic owner-side correction allows the actual restricted API
+            // to verify historical/current records without enabling a revision write grant.
+            var regCorrected=Guid.NewGuid();
+            await using(var command=new NpgsqlCommand("""
+                SELECT public.apply_organization_governance_revision(@issuer,@subject,@tenant,@predecessor,@successor,1,3,'correction',
+                    jsonb_build_object('code','HTTP-RES-02','meetingId',@meeting,'unitId',@unit,'date',@due,
+                        'title','Corrected synthetic resolution','summary','Synthetic revised record',
+                        'externalAuthorityReference','HTTP-EXTERNAL-02','reason','Synthetic reference correction'),gen_random_uuid())
+                """,admin))
+            {
+                command.Parameters.AddWithValue("issuer",TestIssuer);
+                command.Parameters.AddWithValue("subject",newSubject);
+                command.Parameters.AddWithValue("tenant",tenantB.Value);
+                command.Parameters.AddWithValue("predecessor",regResolution);
+                command.Parameters.AddWithValue("successor",regCorrected);
+                command.Parameters.AddWithValue("meeting",regMeeting);
+                command.Parameters.AddWithValue("unit",wfUnit);
+                command.Parameters.AddWithValue("due",today);
+                Assert.Equal(regCorrected,Assert.IsType<Guid>(await command.ExecuteScalarAsync()));
+            }
+            var lineagePath=regPath+"?resource=lineage&parentId="+regResolution;
+            await UserExpect(HttpStatusCode.Unauthorized,HttpMethod.Get,lineagePath,null);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,lineagePath,staffToken);
+            await UserExpect(HttpStatusCode.BadRequest,HttpMethod.Get,regPath+"?resource=lineage",targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,regPath+"?resource=lineage&parentId="+Guid.NewGuid(),targetToken);
+            await UserExpect(HttpStatusCode.Forbidden,HttpMethod.Get,$"/api/organizations/{tenantA.Value}/governance-register?resource=lineage&parentId={regResolution}",targetToken);
+            foreach(var anchor in new[]{regResolution,regCorrected})
+            {
+                using var response=await UserRequest(HttpMethod.Get,regPath+"?resource=lineage&parentId="+anchor,targetToken);
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                Assert.True(response.Headers.CacheControl?.NoStore??false);
+                using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                var root=json.RootElement;var rows=root.GetProperty("rows").EnumerateArray().ToArray();
+                Assert.False(root.GetProperty("canWrite").GetBoolean());
+                Assert.Equal(2,root.GetProperty("total").GetInt32());
+                Assert.Equal(2,rows.Length);
+                Assert.Equal(regResolution,rows[0].GetProperty("id").GetGuid());
+                Assert.Equal(regCorrected,rows[1].GetProperty("id").GetGuid());
+                Assert.False(rows[0].GetProperty("is_current").GetBoolean());
+                Assert.True(rows[1].GetProperty("is_current").GetBoolean());
+                Assert.Equal(100,rows[0].GetProperty("progress").GetInt32());
+                Assert.Equal(0,rows[1].GetProperty("progress").GetInt32());
+                Assert.Equal("correction",rows[1].GetProperty("revision_kind").GetString());
+                Assert.Equal("HTTP-EXTERNAL-02",rows[1].GetProperty("external_authority_reference").GetString());
+                Assert.Equal("Synthetic reference correction",rows[1].GetProperty("reason").GetString());
+                Assert.False(rows[1].TryGetProperty("actor_id",out _));
+            }
+            using(var response=await UserRequest(HttpMethod.Get,regPath+"?resource=resolutions&parentId="+regMeeting,targetToken))
+            {
+                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+                using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                var rows=json.RootElement.GetProperty("rows").EnumerateArray().ToArray();
+                Assert.Equal(2,rows.Length);
+                Assert.Single(rows,x=>x.GetProperty("is_current").GetBoolean());
+                Assert.False(rows.Single(x=>x.GetProperty("id").GetGuid()==regResolution).GetProperty("overdue").GetBoolean());
+            }
+            foreach(var table in new[]{"organization_governance_bodies","organization_governance_meetings","organization_governance_resolutions","organization_governance_register_audit","organization_governance_revision_links"})
             {
                 await using var denied=new NpgsqlCommand("SELECT count(*) FROM public."+table,runtime);
                 Assert.Equal("42501",(await Assert.ThrowsAsync<PostgresException>(()=>denied.ExecuteScalarAsync())).SqlState);

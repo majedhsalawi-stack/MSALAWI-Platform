@@ -56,10 +56,10 @@ export interface ExecutiveSummary {
   period:{submitted:number;reviewed:number;approved:number;returned:number;rejected:number;closedSample:number;medianClosureHours:number|null}
   daily:ExecutiveDaily[]
 }
-export type GovernanceRegisterResource='bodies'|'meetings'|'resolutions'|'audit'
+export type GovernanceRegisterResource='bodies'|'meetings'|'resolutions'|'audit'|'lineage'
 export interface RegisterBody {id:string;code:string;kind:'board'|'committee';name_ar:string;name_en:string}
 export interface RegisterMeeting {id:string;reference:string;meeting_date:string;title:string;minutes_summary:string}
-export interface RegisterResolution {id:string;code:string;title:string;decision_text:string;responsible_unit_id:string;unit_code:string;unit_ar:string;unit_en:string;due_date:string;progress:number;progress_note:string|null;revision:number;overdue:boolean}
+export interface RegisterResolution {id:string;code:string;title:string;decision_text:string;responsible_unit_id:string;unit_code:string;unit_ar:string;unit_en:string;due_date:string;progress:number;progress_note:string|null;revision:number;overdue:boolean;is_current:boolean;lineage_version:number;root_resolution_id:string;meeting_id:string;revision_kind:'original'|'correction'|'supersession';external_authority_reference:string|null;reason:string|null;recorded_at:string;predecessor_id:string|null;predecessor_code:string|null;successor_id:string|null;successor_code:string|null}
 export interface RegisterAudit {id:string;occurred_at:string;action:'resolution_recorded'|'progress_recorded';before_state:{progress?:number;note?:string}|null;after_state:{progress:number;note?:string;revision:number}}
 export interface RegisterPage {resource:GovernanceRegisterResource;total:number;offset:number;pageSize:number;canWrite:boolean;rows:(RegisterBody|RegisterMeeting|RegisterResolution|RegisterAudit)[]}
 export interface RegisterBodyInput {code:string;kind:'board'|'committee';nameAr:string;nameEn:string}

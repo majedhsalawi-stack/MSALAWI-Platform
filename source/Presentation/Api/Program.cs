@@ -361,7 +361,7 @@ if (authenticationEnabled)
             var verified=identity.GetIdentity();
             if(verified is null)return Results.Unauthorized();
             var target=resource??"bodies";var start=offset??0;
-            if(tenantId==Guid.Empty||target is not ("bodies" or "meetings" or "resolutions" or "audit")
+            if(tenantId==Guid.Empty||target is not ("bodies" or "meetings" or "resolutions" or "audit" or "lineage")
                 ||start is <0 or >10000||parentId==Guid.Empty||(target!="bodies")!=(parentId is not null))return Results.BadRequest();
             try{
                 var data=await register.ReadAsync(verified,tenantId,target,parentId,start,cancellationToken);

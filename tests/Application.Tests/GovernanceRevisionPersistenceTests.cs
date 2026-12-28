@@ -21,7 +21,7 @@ public sealed partial class PostgresPersistenceTests
                 original_audit uuid:=gen_random_uuid(); manager_role constant uuid:='a0120000-0000-4000-8000-000000000012';
                 test_issuer constant text:='synthetic-revision-test';
                 meeting_day date:=(clock_timestamp() AT TIME ZONE 'UTC')::date-1;
-                payload jsonb; result uuid;
+                payload jsonb; result uuid; view_data jsonb;
             BEGIN
                 INSERT INTO public.organizations(id,name_ar,name_en) VALUES(a,'اختبار أ','Revision test A'),(b,'اختبار ب','Revision test B');
                 INSERT INTO public.user_accounts(id,issuer,subject) VALUES(actor,test_issuer,actor::text),(nonmanager,test_issuer,nonmanager::text);
@@ -142,7 +142,38 @@ public sealed partial class PostgresPersistenceTests
                     OR NOT EXISTS(SELECT 1 FROM public.organization_governance_register_audit WHERE tenant_id=a AND resolution_id=replacement AND action='resolution_recorded')
                 THEN RAISE EXCEPTION 'Superseding lineage or journal did not reconcile'; END IF;
 
+                view_data:=public.read_organization_governance_register(test_issuer,actor::text,a,'lineage',corrected,0);
+                IF (view_data->>'total')::int IS DISTINCT FROM 3
+                    OR (view_data->'rows'->0->>'id')::uuid IS DISTINCT FROM original
+                    OR (view_data->'rows'->1->>'id')::uuid IS DISTINCT FROM corrected
+                    OR (view_data->'rows'->2->>'id')::uuid IS DISTINCT FROM replacement
+                    OR (view_data->'rows'->0->>'is_current')::boolean IS DISTINCT FROM false
+                    OR (view_data->'rows'->1->>'is_current')::boolean IS DISTINCT FROM false
+                    OR (view_data->'rows'->2->>'is_current')::boolean IS DISTINCT FROM true
+                    OR (view_data->'rows'->0->>'overdue')::boolean IS DISTINCT FROM false
+                    OR (view_data->'rows'->2->>'lineage_version')::int IS DISTINCT FROM 3
+                    OR (view_data->'rows'->2->>'progress')::int IS DISTINCT FROM 0
+                    OR (view_data->'rows'->2->>'predecessor_id')::uuid IS DISTINCT FROM corrected
+                    OR (view_data->'rows'->0->>'successor_id')::uuid IS DISTINCT FROM corrected
+                    OR view_data->'rows'->2->>'external_authority_reference' IS DISTINCT FROM 'EXTERNAL-002'
+                    OR view_data->'rows'->2->>'reason' IS DISTINCT FROM 'Supersede synthetic record'
+                    OR (view_data->'rows'->2) ? 'actor_id'
+                    OR public.read_organization_governance_register(test_issuer,actor::text,a,'lineage',original,0) IS DISTINCT FROM view_data
+                    OR public.read_organization_governance_register(test_issuer,actor::text,a,'lineage',replacement,0) IS DISTINCT FROM view_data
+                    OR (public.read_organization_governance_register(test_issuer,actor::text,a,'lineage',original,25)->'rows') IS DISTINCT FROM '[]'::jsonb
+                    OR public.read_organization_governance_register(test_issuer,actor::text,b,'lineage',original,0) IS NOT NULL
+                    OR public.read_organization_governance_register(test_issuer,nonmanager::text,a,'lineage',original,0) IS NOT NULL
+                    OR public.read_organization_governance_register(test_issuer,actor::text,a,'lineage',gen_random_uuid(),0) IS NOT NULL
+                THEN RAISE EXCEPTION 'Revision lineage read model or isolation differs'; END IF;
+                view_data:=public.read_organization_governance_register(test_issuer,actor::text,a,'resolutions',meeting,0);
+                IF (view_data->>'total')::int IS DISTINCT FROM 3
+                    OR (SELECT count(*) FROM jsonb_array_elements(view_data->'rows') r WHERE (r->>'is_current')::boolean)<>1
+                THEN RAISE EXCEPTION 'Resolution list failed to identify one current record'; END IF;
+
                 UPDATE public.role_assignments SET active=false WHERE tenant_id=a AND user_id=actor AND role_id=manager_role;
+                IF public.read_organization_governance_register(test_issuer,actor::text,a,'lineage',original,0) IS NOT NULL THEN
+                    RAISE EXCEPTION 'Revoked manager retained lineage read access';
+                END IF;
                 IF public.apply_organization_governance_revision(test_issuer,actor::text,a,
                     replacement,failed,3,1,'correction',payload||jsonb_build_object('code','REV-REVOKED'),gen_random_uuid()) IS NOT NULL THEN
                     RAISE EXCEPTION 'Revoked manager was allowed to revise';

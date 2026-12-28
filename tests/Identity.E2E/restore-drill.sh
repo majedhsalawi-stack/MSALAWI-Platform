@@ -294,6 +294,7 @@ BEGIN
         OR NOT EXISTS(SELECT 1 FROM public.organization_governance_register_audit WHERE tenant_id=t AND resolution_id=final_id AND action='resolution_recorded')
     THEN RAISE EXCEPTION 'Restored revision data, progress, or audit differs'; END IF;
     IF EXISTS(SELECT 1 FROM public.role_assignments WHERE tenant_id=t AND user_id=actor AND active)
+        OR public.read_organization_governance_register(issuer,actor::text,t,'lineage',final_id,0) IS NOT NULL
         OR public.apply_organization_governance_revision(issuer,actor::text,t,final_id,gen_random_uuid(),3,1,'correction',
             jsonb_build_object('code','RECOVERY-REVOKED','meetingId','a2200000-0000-4000-8000-000000000005',
                 'unitId','a2200000-0000-4000-8000-000000000003','date',(clock_timestamp() AT TIME ZONE 'UTC')::date+29,
@@ -328,7 +329,7 @@ fi
 psql -X -q -U "$migrator" -d "$target_db" -v ON_ERROR_STOP=1 <<'SQL'
 DO $verify$
 BEGIN
-    IF NOT EXISTS(SELECT 1 FROM public."__EFMigrationsHistory" WHERE "MigrationId"='20261228002200_GovernanceRevisionLinks') THEN
+    IF NOT EXISTS(SELECT 1 FROM public."__EFMigrationsHistory" WHERE "MigrationId"='20261228002300_GovernanceRevisionReadModel') THEN
         RAISE EXCEPTION 'Latest migration missing after restore';
     END IF;
     IF NOT EXISTS(SELECT 1 FROM public.organization_approval_requests r

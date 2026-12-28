@@ -11,3 +11,11 @@
 .register-list article p{margin:.35rem 0;line-height:1.55;white-space:pre-wrap}
 .register-list progress{width:min(200px,100%);margin-inline-end:.5rem;accent-color:#176b68}
 .register-alert{font-weight:bold;color:#b56b2d}
+.register-version-meta{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;margin:.35rem 0;font-size:.85rem}
+.register-current-badge,.register-history-badge{padding:.22rem .6rem;border-radius:999px;font-weight:700;border:1px solid currentColor}
+.register-current-badge{color:#0e7468;background:#e6f6f2}
+.register-history-badge{color:#554f49;background:#f0efed}
+.register-list article.register-historical{border-inline-start:4px solid #8e8982}
+.register-lineage-detail{border-block-start:1px solid color-mix(in srgb,currentColor 18%,transparent);margin-block-start:.75rem;padding-block-start:.45rem}
+.register-lineage-hint{font-size:.9rem}
+.register-row-actions{display:flex;align-items:start;flex-wrap:wrap;gap:.5rem}
