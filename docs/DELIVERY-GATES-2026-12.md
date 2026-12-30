@@ -14,7 +14,9 @@ Goal: correct erroneous register references and supersede previously recorded re
 - Acceptance: concurrent attempts cannot create conflicting current revisions; invalid or cross-tenant links, inactive/revoked authority and missing configuration/grants are denied; original and revised records reconcile with audit history; Arabic/English UI makes recorded vs superseded explicit; restoration preserves references, history and access controls.
 - Out of scope: votes, quorum, signatures, formal meeting approval, notification, attachment storage and legal/legal-status assertions.
 
-## 23A — Migration Bridge (design / synthetic dry-run)
+## 23A — Migration Bridge (synthetic dry-run candidate)
+
+**23A.1 implementation:** a standalone standard-library Python 3.12 validator and fixture-only CLI are in [tools/migration_bridge](../tools/migration_bridge/README.md). Local execution verifies 17 synthetic records (5 accepted for review, 10 rejected, 2 duplicate) and 60 passing automated tests. A separately counted CI job is added; full CI and browser review remain required. There is no upload UI, arbitrary external file path, database write, production authorization or vendor-specific compatibility claim.
 Goal: reduce onboarding friction by treating portability as a standard capability, not a dependence on one incumbent. A backup is not automatically a transferable or supported interchange format.
 
 ### Authorized acquisition
@@ -35,11 +37,11 @@ A file hash detects byte change, not provenance or export authorization. Reject 
 6. Never create/update target business records in 23A. Do not invoke secrets/configuration for external systems.
 
 ### 23A acceptance checklist
-- [ ] Synthetic fixture and schema checked into the repository; reproducible local run, without network or database credentials.
-- [ ] Exact expected classification; row totals reconcile per dataset and overall.
-- [ ] Tampered file or manifest, invalid schema/encoding/size, duplicate key, orphan relationship, invalid types and unknown fields fail or produce an explicit rejection as specified.
-- [ ] Cross-context package cannot be reused as authorization; no target write routes, direct database grant, external network request or sensitive-data logging.
-- [ ] Repeated validation is deterministic and fixtures contain no real information.
+- [x] Synthetic fixture and schema candidate checked into the repository; reproducible local run, without network or database credentials.
+- [x] Exact expected classification; row totals reconcile per dataset and overall in local tests.
+- [x] Tampered file or manifest, invalid schema/encoding/size, duplicate key, orphan relationship, invalid types and unknown fields fail or produce an explicit rejection in local tests.
+- [x] Synthetic target mismatch is rejected; target label is not authorization. No target write route, direct database grant or external request is implemented; reports omit raw cells.
+- [x] Repeated local validation is deterministic and fixtures contain no real information.
 - [ ] CI covers negative paths and cannot report green after zero tests. Existing architecture and recovery suites remain green.
 - [ ] Review report accessibility and Arabic/English terminology before exposing a UI.
 - [ ] Stage 23B remains disabled until independently approved.

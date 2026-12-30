@@ -7,6 +7,39 @@ on:
     branches: [main, develop]
 
 jobs:
+  migration-bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Require synthetic migration validation test discovery and success
+        run: |
+          python - <<'PY'
+          import sys
+          import unittest
+          suite = unittest.defaultTestLoader.discover('tools/migration_bridge/tests')
+          assert suite.countTestCases() >= 60, 'Migration bridge test discovery incomplete'
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          sys.exit(0 if result.wasSuccessful() else 1)
+          PY
+      - name: Verify deterministic fixture reconciliation without database or network
+        run: |
+          set -eu
+          python -m tools.migration_bridge --target-context SYN-TENANT-A > "$RUNNER_TEMP/migration-report-1.json"
+          python -m tools.migration_bridge --target-context SYN-TENANT-A > "$RUNNER_TEMP/migration-report-2.json"
+          cmp "$RUNNER_TEMP/migration-report-1.json" "$RUNNER_TEMP/migration-report-2.json"
+          python - "$RUNNER_TEMP/migration-report-1.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as stream:
+              report = json.load(stream)
+          assert report['mode'] == 'dry-run' and report['canApply'] is False
+          assert report['totals'] == {'sourceRows': 17, 'acceptedForReview': 5, 'rejected': 10, 'duplicate': 2}
+          assert report['status'] == 'issues-found'
+          PY
+
   backend:
     runs-on: ubuntu-latest
     services:

@@ -1,0 +1,10 @@
+external_id,unit_external_id,code,name_ar,name_en,status,start_date,end_date
+SYN-P-ONE,SYN-U-OPS,PROJECT1,مشروع تجريبي,"Demo, project one",active,2026-01-01,2026-03-01
+SYN-P-ONE,SYN-U-OPS,project1,مشروع تجريبي,"Demo, project one",active,2026-01-01,2026-03-01
+SYN-P-ORPHAN,SYN-U-ORPHAN,PROJECT2,مشروع بلا وحدة,Demo orphan,planned,2026-01-01,
+SYN-P-OFF,SYN-U-OFF,PROJECT3,مشروع وحدة غير نشطة,Demo inactive unit,planned,2026-01-01,
+SYN-P-DATE,SYN-U-OPS,PROJECT4,تاريخ معكوس,Demo reversed dates,active,2026-03-01,2026-01-01
+SYN-P-CONFLICT,SYN-U-OPS,PROJECT5,مشروع أول,Demo first,planned,2026-01-01,
+SYN-P-CONFLICT,SYN-U-OPS,PROJECT5,مشروع مختلف,Demo second,planned,2026-01-01,
+SYN-P-FORM,SYN-U-OPS,PROJECT6,اسم تجريبي,@DEMO,planned,2026-01-01,
+SYN-P-DONE,SYN-U-ROOT,PROJECT7,مشروع مكتمل,Demo completed,completed,2026-01-01,2026-02-01

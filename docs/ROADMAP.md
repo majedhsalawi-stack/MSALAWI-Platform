@@ -38,7 +38,7 @@ The following sequence refines the capability roadmap without changing the exist
 | Delivery gate | Next scope | Release boundary |
 | --- | --- | --- |
 | 22B | Correct/supersede recorded governance references and resolutions; preserve history and responsibility | Operational records only; no quorum, electronic signatures, voting or legally operative approval |
-| 23A | Migration Bridge: synthetic-only validation and dry-run of a vendor-neutral interchange package | No database writes, real personal data, external connections or provider-specific adapters |
+| 23A | Migration Bridge: 23A.1 fixture-only validator and deterministic dry-run candidate ([contract](../tools/migration_bridge/README.md)) | No database writes, real personal data, external connections or provider-specific adapters |
 | 23B | Explicitly authorized migration staging and reconciliation | Separate approval, threat model, restore/rollback drill and review; no default enabled import |
 | 23C | Tenant Data Portability & Backup Center: downloadable tenant packages, authorized scheduled copies, verified restore and exit | Synthetic-only until tenant isolation, encryption/key recovery, destination security, complete reconciliation and restore tests pass; no shared database dumps or credentials |
 | 24 | Versioned workflow definitions, assignments and approval routing | Scoped authorization, revocation, concurrency and audit review before activation |
