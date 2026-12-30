@@ -648,13 +648,15 @@ try {
         const [recordedRevision]=await Promise.all([
           managing.page.waitForResponse(response=>response.url().startsWith(registerPath+'/resolutions/')&&
             response.url().endsWith('/revisions')&&response.request().method()==='POST',{timeout:10000}),
-          revisionSubmit.click({timeout:10000})
+          revisionSubmit.click({timeout:10000,noWaitAfter:true})
         ])
+        // The real application consumes and validates the response body. Do
+        // not ask Playwright to read a fetch stream a second time; verify the
+        // actual newly persisted row and lineage through subsequent reads.
         assert.equal(recordedRevision.status(),201)
-        const correctedId=(await recordedRevision.json()).id
-        assert.equal(Boolean(correctedId),true)
-        checkpoint('revision: verify committed history and current version')
+        checkpoint('revision: 201 received; verify committed history and current version')
         const correctedRow=registerPanel.getByTestId('register-resolution-PILOT-RESOLUTION-V2')
+        await registerPanel.getByText('A new version was recorded. The previous version is preserved.',{exact:true}).waitFor({state:'visible',timeout:15000})
         await correctedRow.getByTestId('register-version-state-PILOT-RESOLUTION-V2').filter({hasText:'Current version'}).waitFor({state:'visible',timeout:15000})
         assert.equal(await resolutionRow.getByTestId('register-version-state-PILOT-RESOLUTION').textContent(),'Historical version')
         assert.equal(await resolutionRow.getByTestId('register-value-PILOT-RESOLUTION').textContent(),'100%')

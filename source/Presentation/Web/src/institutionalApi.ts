@@ -88,7 +88,8 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     if (!response.ok) throw new ApiError(response.status)
     return await response.json() as T
   }
-  async function write(path: string, method: 'POST' | 'PUT', names: RegisterBodyInput | RegisterMeetingInput | RegisterResolutionInput | RegisterProgressInput | RegisterRevisionInput | ApprovalPolicyInput | ApprovalDelegationInput | ApprovalRequestInput | ApprovalDecisionInput | {active:boolean;revision:number} | {revoked:boolean} | WorkforceTitleInput | WorkforcePositionInput | WorkforceAssignmentInput | UnitManagementInput | OrganizationNames | {active: boolean} | {subject: string} | {suspended: boolean} | {userId: string; active: boolean} | {userId: string; profile: RoleProfileKey; active: boolean}, signal?: AbortSignal): Promise<void> {
+  type WriteInput = RegisterBodyInput | RegisterMeetingInput | RegisterResolutionInput | RegisterProgressInput | RegisterRevisionInput | ApprovalPolicyInput | ApprovalDelegationInput | ApprovalRequestInput | ApprovalDecisionInput | {active:boolean;revision:number} | {revoked:boolean} | WorkforceTitleInput | WorkforcePositionInput | WorkforceAssignmentInput | UnitManagementInput | OrganizationNames | {active: boolean} | {subject: string} | {suspended: boolean} | {userId: string; active: boolean} | {userId: string; profile: RoleProfileKey; active: boolean}
+  async function writeResponse(path: string, method: 'POST' | 'PUT', names: WriteInput, signal?: AbortSignal): Promise<Response> {
     const token = await getToken()
     if (!token.trim()) throw new ApiError(401)
     const response = await fetch(path, {
@@ -99,6 +100,32 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     })
     if (!response.ok) throw new ApiError(response.status)
     if (response.status !== (method === 'POST' ? 201 : 204)) throw new Error('Unexpected write response')
+    return response
+  }
+  async function write(path:string,method:'POST'|'PUT',input:WriteInput,signal?:AbortSignal):Promise<void>{
+    await writeResponse(path,method,input,signal)
+  }
+  // Unlike an ordinary write with no consumed result, a revision is confirmed
+  // only after its 201 body has been completely read and its new ID validated.
+  // A local timeout is uncertain, not an invitation to automatically retry.
+  async function createRevision(path:string,input:RegisterRevisionInput,signal?:AbortSignal):Promise<string>{
+    const request=new AbortController()
+    const abort=()=>request.abort()
+    if(signal?.aborted)abort()
+    else signal?.addEventListener('abort',abort,{once:true})
+    const timeout=setTimeout(abort,20000)
+    try{
+      const response=await writeResponse(path,'POST',input,request.signal)
+      const created:unknown=await response.json()
+      if(typeof created!=='object'||created===null||Object.keys(created).length!==1||!('id' in created)||typeof created.id!=='string')
+        throw new Error('Unexpected revision response')
+      const id=organizationId(created.id)
+      if(id==='00000000-0000-0000-0000-000000000000')throw new Error('Unexpected revision identifier')
+      return id
+    }finally{
+      clearTimeout(timeout)
+      signal?.removeEventListener('abort',abort)
+    }
   }
   function organizationId(id: string) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
@@ -123,7 +150,7 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     registerMeeting:(tenant:string,input:RegisterMeetingInput,signal?:AbortSignal)=>write(governanceRegister(tenant)+'/meetings','POST',input,signal),
     registerResolution:(tenant:string,input:RegisterResolutionInput,signal?:AbortSignal)=>write(governanceRegister(tenant)+'/resolutions','POST',input,signal),
     registerProgress:(tenant:string,id:string,input:RegisterProgressInput,signal?:AbortSignal)=>write(governanceRegister(tenant)+'/resolutions/'+organizationId(id)+'/progress','PUT',input,signal),
-    registerRevision:(tenant:string,id:string,input:RegisterRevisionInput,signal?:AbortSignal)=>write(governanceRegister(tenant)+'/resolutions/'+organizationId(id)+'/revisions','POST',input,signal),
+    registerRevision:(tenant:string,id:string,input:RegisterRevisionInput,signal?:AbortSignal)=>createRevision(governanceRegister(tenant)+'/resolutions/'+organizationId(id)+'/revisions',input,signal),
     executiveSummary:(tenant:string,days:ExecutivePeriod,signal?:AbortSignal)=>
       read<ExecutiveSummary>('/api/organizations/'+organizationId(tenant)+'/executive-summary?'+new URLSearchParams({days:String(days)}).toString(),signal),
     approvalMonitoring:(tenant:string,scope:ApprovalMonitorScope,state:'all'|ApprovalState,query:string,offset:number,signal?:AbortSignal)=>

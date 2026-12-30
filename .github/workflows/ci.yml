@@ -434,10 +434,10 @@ jobs:
           SQL
       - name: Rehearse isolated backup restoration and security integrity (synthetic only)
         run: docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres sh -s < tests/Identity.E2E/restore-drill.sh
-      - name: Diagnostic account journal counts (synthetic lab only)
+      - name: Diagnostic account and revision journal counts (synthetic lab only)
         if: failure()
         run: |
-          docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres psql -U msalawi_migrator -d msalawi_identity_e2e -v ON_ERROR_STOP=1 -c "SELECT action,count(*) FROM public.platform_user_audit_events GROUP BY action ORDER BY action;"
+          docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres psql -U msalawi_migrator -d msalawi_identity_e2e -v ON_ERROR_STOP=1 -c "SELECT action,count(*) FROM public.platform_user_audit_events GROUP BY action ORDER BY action; SELECT count(*) AS synthetic_revision_links FROM public.organization_governance_revision_links WHERE tenant_id='22222222-2222-4222-8222-222222222222';"
       - name: Lab logs
         if: failure()
         run: docker compose -f deployment/docker-compose.identity-e2e.yml logs --no-color --tail 120
