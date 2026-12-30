@@ -210,7 +210,11 @@ jobs:
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --wait postgres
       - name: Migrate and seed synthetic institutions and restricted login
         run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql deployment/database/runtime-organization-governance.sql deployment/database/runtime-organization-unit-management.sql deployment/database/runtime-organization-workforce.sql deployment/database/runtime-organization-approvals.sql deployment/database/runtime-governance-register.sql
+      - name: Opt in revision writes for this disposable browser lab only
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres psql -U msalawi_migrator -d msalawi_identity_e2e -v ON_ERROR_STOP=1 < deployment/database/runtime-governance-revision-writes.sql
       - name: Build and start local OIDC lab
+        env:
+          MSALAWI_E2E_REVISION_WRITES: "true"
         run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --build
       - name: Verify trusted TLS and real discovery metadata
         run: |
@@ -397,6 +401,19 @@ jobs:
                 OR has_table_privilege('msalawi_runtime','public.organization_approval_audit_events','SELECT') THEN
               RAISE EXCEPTION 'Approval workflow persistence, separation or privilege boundary invalid';
             END IF;
+            IF NOT EXISTS(SELECT 1 FROM public.organization_governance_revision_links l
+                JOIN public.organization_governance_resolutions r ON r.tenant_id=l.tenant_id AND r.id=l.predecessor_id
+                JOIN public.organization_governance_resolutions n ON n.tenant_id=l.tenant_id AND n.id=l.new_resolution_id
+                WHERE l.tenant_id='22222222-2222-4222-8222-222222222222'
+                  AND l.root_resolution_id=r.id AND r.code='PILOT-RESOLUTION' AND r.progress=100 AND r.revision=2
+                  AND n.code='PILOT-RESOLUTION-V2' AND n.progress=0 AND n.revision=1
+                  AND l.lineage_version=2 AND l.predecessor_version=2 AND l.prior_progress=100 AND l.kind='correction'
+                  AND l.external_authority_reference='PILOT-AUTHORITY-02' AND l.reason='Synthetic revised correction reason.')
+                OR (SELECT count(*) FROM public.organization_governance_revision_links WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>1
+                OR has_table_privilege('msalawi_runtime','public.organization_governance_revision_links','INSERT')
+                OR has_table_privilege('msalawi_runtime','public.organization_governance_resolutions','UPDATE') THEN
+              RAISE EXCEPTION 'Browser revision lineage, preserved progress or privilege boundary invalid';
+            END IF;
             IF EXISTS (SELECT 1 FROM public.organizations WHERE name_en='Denied member write') THEN
               RAISE EXCEPTION 'Denied member write persisted';
             END IF;
@@ -408,6 +425,12 @@ jobs:
             END IF;
           END;
           $verify$;
+          SQL
+      - name: Withdraw candidate revision execution before backup exercise
+        run: |
+          docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres psql -U msalawi_migrator -d msalawi_identity_e2e -v ON_ERROR_STOP=1 <<'SQL'
+          REVOKE EXECUTE ON FUNCTION public.prepare_organization_governance_revision(text,text,uuid,uuid,uuid,uuid) FROM msalawi_runtime;
+          REVOKE EXECUTE ON FUNCTION public.apply_organization_governance_revision(text,text,uuid,uuid,uuid,integer,integer,text,jsonb,uuid) FROM msalawi_runtime;
           SQL
       - name: Rehearse isolated backup restoration and security integrity (synthetic only)
         run: docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres sh -s < tests/Identity.E2E/restore-drill.sh

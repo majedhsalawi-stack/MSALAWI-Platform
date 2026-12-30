@@ -19,3 +19,9 @@
 .register-lineage-detail{border-block-start:1px solid color-mix(in srgb,currentColor 18%,transparent);margin-block-start:.75rem;padding-block-start:.45rem}
 .register-lineage-hint{font-size:.9rem}
 .register-row-actions{display:flex;align-items:start;flex-wrap:wrap;gap:.5rem}
+
+.register-revision-context{border-inline-start:4px solid #176b68;padding:.7rem .9rem;background:color-mix(in srgb,#176b68 7%,transparent);border-radius:6px;overflow-wrap:anywhere}
+.register-revision-context p{margin:.5rem 0 0;line-height:1.55}
+.register-form label.register-revision-confirm{display:flex;gap:.6rem;align-items:start;padding:.75rem;border:1px solid color-mix(in srgb,currentColor 22%,transparent);border-radius:8px}
+.register-revision-confirm input{flex:0 0 auto;margin-block-start:.25rem}
+.register-revision-confirm span{line-height:1.55}

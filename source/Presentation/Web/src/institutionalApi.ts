@@ -61,11 +61,12 @@ export interface RegisterBody {id:string;code:string;kind:'board'|'committee';na
 export interface RegisterMeeting {id:string;reference:string;meeting_date:string;title:string;minutes_summary:string}
 export interface RegisterResolution {id:string;code:string;title:string;decision_text:string;responsible_unit_id:string;unit_code:string;unit_ar:string;unit_en:string;due_date:string;progress:number;progress_note:string|null;revision:number;overdue:boolean;is_current:boolean;lineage_version:number;root_resolution_id:string;meeting_id:string;revision_kind:'original'|'correction'|'supersession';external_authority_reference:string|null;reason:string|null;recorded_at:string;predecessor_id:string|null;predecessor_code:string|null;successor_id:string|null;successor_code:string|null}
 export interface RegisterAudit {id:string;occurred_at:string;action:'resolution_recorded'|'progress_recorded';before_state:{progress?:number;note?:string}|null;after_state:{progress:number;note?:string;revision:number}}
-export interface RegisterPage {resource:GovernanceRegisterResource;total:number;offset:number;pageSize:number;canWrite:boolean;rows:(RegisterBody|RegisterMeeting|RegisterResolution|RegisterAudit)[]}
+export interface RegisterPage {resource:GovernanceRegisterResource;total:number;offset:number;pageSize:number;canWrite:boolean;canRevise?:boolean;rows:(RegisterBody|RegisterMeeting|RegisterResolution|RegisterAudit)[]}
 export interface RegisterBodyInput {code:string;kind:'board'|'committee';nameAr:string;nameEn:string}
 export interface RegisterMeetingInput {bodyId:string;code:string;date:string;title:string;summary:string}
 export interface RegisterResolutionInput {meetingId:string;unitId:string;code:string;date:string;title:string;summary:string}
 export interface RegisterProgressInput {revision:number;progress:number;note:string}
+export interface RegisterRevisionInput extends RegisterResolutionInput {expectedLineageVersion:number;expectedRecordVersion:number;kind:'correction'|'supersession';externalAuthorityReference:string;reason:string;confirmed:true}
 export class ApiError extends Error {
   constructor(public readonly status: number) { super('API request failed: ' + status) }
 }
@@ -87,7 +88,7 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     if (!response.ok) throw new ApiError(response.status)
     return await response.json() as T
   }
-  async function write(path: string, method: 'POST' | 'PUT', names: RegisterBodyInput | RegisterMeetingInput | RegisterResolutionInput | RegisterProgressInput | ApprovalPolicyInput | ApprovalDelegationInput | ApprovalRequestInput | ApprovalDecisionInput | {active:boolean;revision:number} | {revoked:boolean} | WorkforceTitleInput | WorkforcePositionInput | WorkforceAssignmentInput | UnitManagementInput | OrganizationNames | {active: boolean} | {subject: string} | {suspended: boolean} | {userId: string; active: boolean} | {userId: string; profile: RoleProfileKey; active: boolean}, signal?: AbortSignal): Promise<void> {
+  async function write(path: string, method: 'POST' | 'PUT', names: RegisterBodyInput | RegisterMeetingInput | RegisterResolutionInput | RegisterProgressInput | RegisterRevisionInput | ApprovalPolicyInput | ApprovalDelegationInput | ApprovalRequestInput | ApprovalDecisionInput | {active:boolean;revision:number} | {revoked:boolean} | WorkforceTitleInput | WorkforcePositionInput | WorkforceAssignmentInput | UnitManagementInput | OrganizationNames | {active: boolean} | {subject: string} | {suspended: boolean} | {userId: string; active: boolean} | {userId: string; profile: RoleProfileKey; active: boolean}, signal?: AbortSignal): Promise<void> {
     const token = await getToken()
     if (!token.trim()) throw new ApiError(401)
     const response = await fetch(path, {
@@ -122,6 +123,7 @@ export function createInstitutionalClient(getToken: () => Promise<string>) {
     registerMeeting:(tenant:string,input:RegisterMeetingInput,signal?:AbortSignal)=>write(governanceRegister(tenant)+'/meetings','POST',input,signal),
     registerResolution:(tenant:string,input:RegisterResolutionInput,signal?:AbortSignal)=>write(governanceRegister(tenant)+'/resolutions','POST',input,signal),
     registerProgress:(tenant:string,id:string,input:RegisterProgressInput,signal?:AbortSignal)=>write(governanceRegister(tenant)+'/resolutions/'+organizationId(id)+'/progress','PUT',input,signal),
+    registerRevision:(tenant:string,id:string,input:RegisterRevisionInput,signal?:AbortSignal)=>write(governanceRegister(tenant)+'/resolutions/'+organizationId(id)+'/revisions','POST',input,signal),
     executiveSummary:(tenant:string,days:ExecutivePeriod,signal?:AbortSignal)=>
       read<ExecutiveSummary>('/api/organizations/'+organizationId(tenant)+'/executive-summary?'+new URLSearchParams({days:String(days)}).toString(),signal),
     approvalMonitoring:(tenant:string,scope:ApprovalMonitorScope,state:'all'|ApprovalState,query:string,offset:number,signal?:AbortSignal)=>
