@@ -340,12 +340,32 @@ BEGIN
         OR (SELECT count(*) FROM public.organization_approval_audit_events WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>7 THEN
         RAISE EXCEPTION 'Approved workflow or journal missing after restore';
     END IF;
+    -- The browser pilot records one original and one correction. Preserve
+    -- the exact old progress, new progress, lineage, authority, reason and
+    -- five journal entries; do not merely relax the previous count of four.
     IF NOT EXISTS(SELECT 1 FROM public.organization_governance_resolutions r
         JOIN public.organization_governance_meetings m ON m.tenant_id=r.tenant_id AND m.id=r.meeting_id
         JOIN public.organization_governance_bodies b ON b.tenant_id=m.tenant_id AND b.id=m.body_id
-        WHERE b.code='PILOT-BOARD' AND m.reference='PILOT-MINUTES' AND r.code='PILOT-RESOLUTION' AND r.progress=100 AND r.revision=2)
-        OR (SELECT count(*) FROM public.organization_governance_register_audit WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>4 THEN
-        RAISE EXCEPTION 'Restored governance register or ledger missing';
+        JOIN public.organization_governance_revision_links l
+            ON l.tenant_id=r.tenant_id AND l.predecessor_id=r.id AND l.root_resolution_id=r.id
+        JOIN public.organization_governance_resolutions corrected
+            ON corrected.tenant_id=l.tenant_id AND corrected.id=l.new_resolution_id
+        WHERE r.tenant_id='22222222-2222-4222-8222-222222222222'
+            AND b.code='PILOT-BOARD' AND m.reference='PILOT-MINUTES'
+            AND r.code='PILOT-RESOLUTION' AND r.progress=100 AND r.revision=2
+            AND corrected.code='PILOT-RESOLUTION-V2' AND corrected.progress=0 AND corrected.revision=1
+            AND corrected.meeting_id=r.meeting_id AND corrected.responsible_unit_id=r.responsible_unit_id
+            AND l.lineage_version=2 AND l.predecessor_version=2 AND l.prior_progress=100
+            AND l.kind='correction' AND l.external_authority_reference='PILOT-AUTHORITY-02'
+            AND l.reason='Synthetic revised correction reason.'
+            AND EXISTS(SELECT 1 FROM public.organization_governance_register_audit a
+                WHERE a.tenant_id=r.tenant_id AND a.resolution_id=r.id AND a.action='resolution_recorded')
+            AND EXISTS(SELECT 1 FROM public.organization_governance_register_audit a
+                WHERE a.tenant_id=corrected.tenant_id AND a.resolution_id=corrected.id AND a.action='resolution_recorded'))
+        OR (SELECT count(*) FROM public.organization_governance_resolutions WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>2
+        OR (SELECT count(*) FROM public.organization_governance_revision_links WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>1
+        OR (SELECT count(*) FROM public.organization_governance_register_audit WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>5 THEN
+        RAISE EXCEPTION 'Restored governance original, correction, lineage or ledger missing';
     END IF;
     IF has_table_privilege('msalawi_runtime','public.organization_governance_revision_links','SELECT')
         OR has_table_privilege('msalawi_runtime','public.organization_governance_revision_links','INSERT')
