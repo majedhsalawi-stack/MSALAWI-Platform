@@ -1,0 +1,27 @@
+.governance-register .register-nav{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin:1rem 0}
+.governance-register .register-nav span{overflow-wrap:anywhere}
+.register-form{display:grid;gap:.6rem;padding:1rem;border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:12px;margin-block:1rem}
+.register-form label{display:grid;gap:.25rem;min-width:0}
+.register-form input,.register-form textarea,.register-form select{max-width:100%;min-width:0}
+.register-form textarea{min-height:5rem;resize:vertical}
+.register-list{display:grid;gap:.75rem}
+.register-list article{padding:1rem;border:1px solid color-mix(in srgb,currentColor 22%,transparent);border-radius:12px;display:flex;justify-content:space-between;align-items:start;gap:1rem;flex-wrap:wrap;overflow-wrap:anywhere}
+.register-list article>div:first-child{flex:1;min-width:160px}
+.register-list article h4{margin:.4rem 0}
+.register-list article p{margin:.35rem 0;line-height:1.55;white-space:pre-wrap}
+.register-list progress{width:min(200px,100%);margin-inline-end:.5rem;accent-color:#176b68}
+.register-alert{font-weight:bold;color:#b56b2d}
+.register-version-meta{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;margin:.35rem 0;font-size:.85rem}
+.register-current-badge,.register-history-badge{padding:.22rem .6rem;border-radius:999px;font-weight:700;border:1px solid currentColor}
+.register-current-badge{color:#0e7468;background:#e6f6f2}
+.register-history-badge{color:#554f49;background:#f0efed}
+.register-list article.register-historical{border-inline-start:4px solid #8e8982}
+.register-lineage-detail{border-block-start:1px solid color-mix(in srgb,currentColor 18%,transparent);margin-block-start:.75rem;padding-block-start:.45rem}
+.register-lineage-hint{font-size:.9rem}
+.register-row-actions{display:flex;align-items:start;flex-wrap:wrap;gap:.5rem}
+
+.register-revision-context{border-inline-start:4px solid #176b68;padding:.7rem .9rem;background:color-mix(in srgb,#176b68 7%,transparent);border-radius:6px;overflow-wrap:anywhere}
+.register-revision-context p{margin:.5rem 0 0;line-height:1.55}
+.register-form label.register-revision-confirm{display:flex;gap:.6rem;align-items:start;padding:.75rem;border:1px solid color-mix(in srgb,currentColor 22%,transparent);border-radius:8px}
+.register-revision-confirm input{flex:0 0 auto;margin-block-start:.25rem}
+.register-revision-confirm span{line-height:1.55}

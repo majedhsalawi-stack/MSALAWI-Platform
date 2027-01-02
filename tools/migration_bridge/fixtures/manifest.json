@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "mappingVersion": 1,
+  "source": "synthetic-demo",
+  "batchReference": "SYN-BATCH-001",
+  "targetContext": "SYN-TENANT-A",
+  "datasets": [
+    {
+      "id": "organization_units",
+      "file": "organization-units.csv",
+      "rowCount": 8,
+      "sha256": "c820b7e7d3733bb18751e6b6581d853766547cab1347a8331bbe0e254204c075"
+    },
+    {
+      "id": "projects",
+      "file": "projects.csv",
+      "rowCount": 9,
+      "sha256": "814d22fdc70b6dabd6033716d9f28868fdea053633d0ee829ad02b2aeabe718b"
+    }
+  ]
+}

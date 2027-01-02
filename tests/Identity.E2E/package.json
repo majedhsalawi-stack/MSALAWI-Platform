@@ -1,0 +1,12 @@
+{
+  "name": "msalawi-identity-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node browser.mjs",
+    "test:accounts": "node accounts-browser.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.56.1"
+  }
+}

@@ -7,8 +7,57 @@ on:
     branches: [main, develop]
 
 jobs:
+  migration-bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Require synthetic migration validation test discovery and success
+        run: |
+          python - <<'PY'
+          import sys
+          import unittest
+          suite = unittest.defaultTestLoader.discover('tools/migration_bridge/tests')
+          assert suite.countTestCases() >= 60, 'Migration bridge test discovery incomplete'
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          sys.exit(0 if result.wasSuccessful() else 1)
+          PY
+      - name: Verify deterministic fixture reconciliation without database or network
+        run: |
+          set -eu
+          python -m tools.migration_bridge --target-context SYN-TENANT-A > "$RUNNER_TEMP/migration-report-1.json"
+          python -m tools.migration_bridge --target-context SYN-TENANT-A > "$RUNNER_TEMP/migration-report-2.json"
+          cmp "$RUNNER_TEMP/migration-report-1.json" "$RUNNER_TEMP/migration-report-2.json"
+          python - "$RUNNER_TEMP/migration-report-1.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as stream:
+              report = json.load(stream)
+          assert report['mode'] == 'dry-run' and report['canApply'] is False
+          assert report['totals'] == {'sourceRows': 17, 'acceptedForReview': 5, 'rejected': 10, 'duplicate': 2}
+          assert report['status'] == 'issues-found'
+          PY
+
   backend:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: msalawi_test
+          POSTGRES_USER: msalawi
+          POSTGRES_PASSWORD: test_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U msalawi -d msalawi_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MSALAWI_TEST_POSTGRES: Host=localhost;Port=5432;Database=msalawi_test;Username=msalawi;Password=test_only
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -16,7 +65,19 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet restore MSALAWI.Platform.slnx
       - run: dotnet build MSALAWI.Platform.slnx --configuration Release --no-restore
-      - run: dotnet test MSALAWI.Platform.slnx --configuration Release --no-build
+      - run: dotnet test MSALAWI.Platform.slnx --configuration Release --no-build --logger "console;verbosity=normal"
+      - name: Require architecture test discovery and success
+        run: |
+          set -eu
+          dotnet test tests/Architecture.Tests/MSALAWI.Architecture.Tests.csproj --configuration Release --no-build --logger "trx;LogFileName=architecture.trx" --results-directory "$RUNNER_TEMP/msalawi-architecture"
+          python3 - "$RUNNER_TEMP/msalawi-architecture/architecture.trx" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          counters = ET.parse(sys.argv[1]).getroot().find(".//{*}Counters")
+          assert counters is not None, "Missing architecture test counters"
+          assert int(counters.attrib["executed"]) >= 2051, "Architecture test discovery incomplete"
+          assert int(counters.attrib["failed"]) == 0, "Architecture tests failed"
+          PY
 
   frontend:
     runs-on: ubuntu-latest
@@ -28,7 +89,391 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: source/Presentation/Web/package-lock.json
-      - run: npm ci
+      # Temporary bootstrap until a verified lockfile is committed.
+      - run: npm install --no-audit --no-fund
       - run: npm run build
+
+  demo-container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify legacy local stack is bound to loopback only
+        run: |
+          set -eu
+          docker compose -f deployment/docker-compose.yml config --format json > /tmp/msalawi-local-config.json
+          python3 - <<'PY'
+          import json
+          with open("/tmp/msalawi-local-config.json") as f:
+              config = json.load(f)
+          for name in ("postgres", "api"):
+              ports = config["services"][name]["ports"]
+              assert ports and all(p.get("host_ip") == "127.0.0.1" for p in ports), name
+          PY
+      - name: Build and start demo
+        run: docker compose -f deployment/docker-compose.demo.yml up --build -d
+      - name: Verify demo HTTP response and API isolation
+        run: |
+          set -eu
+          curl --fail --retry 20 --retry-all-errors --retry-delay 2 --connect-timeout 5 --max-time 10 http://127.0.0.1:8088/ -o /tmp/msalawi-index.html
+          grep -q 'id="root"' /tmp/msalawi-index.html
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8088/api/organizations)" = 404
+          curl -fsSI http://127.0.0.1:8088/ | grep -i 'x-content-type-options: nosniff'
+      - name: Container logs
+        if: failure()
+        run: docker compose -f deployment/docker-compose.demo.yml logs --no-color
+      - name: Stop demo
+        if: always()
+        run: docker compose -f deployment/docker-compose.demo.yml down --volumes
+
+  pilot-gateway:
+    runs-on: ubuntu-latest
+    env:
+      OIDC_AUTHORITY: https://identity.example.invalid
+      OIDC_AUDIENCE: msalawi-test
+      OIDC_CLIENT_ID: msalawi-test
+      OIDC_SCOPE: openid profile
+      RUNTIME_DB_CONNECTION: Host=unconfigured;Database=msalawi_test;Username=runtime;Password=test_only
+      TLS_DIRECTORY: /tmp/msalawi-ci-tls
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate disposable TLS certificate
+        run: |
+          mkdir -p "$TLS_DIRECTORY"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout "$TLS_DIRECTORY/privkey.pem" -out "$TLS_DIRECTORY/fullchain.pem"
+      - name: Build and start restricted pilot
+        run: docker compose -f deployment/docker-compose.pilot.yml up --build -d
+      - name: Verify TLS gateway and anonymous access rejection
+        run: |
+          set -eu
+          curl --cacert "$TLS_DIRECTORY/fullchain.pem" --fail --retry 20 --retry-all-errors --retry-delay 2 --connect-timeout 5 --max-time 10 https://localhost:8443/ -o /tmp/pilot-index.html
+          grep -q 'id="root"' /tmp/pilot-index.html
+          curl --cacert "$TLS_DIRECTORY/fullchain.pem" -fsS https://localhost:8443/auth/callback -o /tmp/pilot-callback.html
+          grep -q 'id="root"' /tmp/pilot-callback.html
+          for attempt in $(seq 1 20); do
+            status=$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -s -o /dev/null -w '%{http_code}' https://localhost:8443/api/organizations)
+            if [ "$status" = 401 ]; then break; fi
+            sleep 2
+          done
+          test "$status" = 401
+          test "$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -sS -o /dev/null -w '%{http_code}' https://localhost:8443/api/platform/organizations)" = 401
+      - name: Verify platform writes remain disabled
+        run: |
+          set -eu
+          for method in POST PUT; do
+            target=https://localhost:8443/api/platform/organizations
+            if [ "$method" = PUT ]; then target="$target/11111111-1111-1111-1111-111111111111"; fi
+            status=$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -sS -o /dev/null -w '%{http_code}' -X "$method" -H 'Content-Type: application/json' -d '{"nameAr":"Test","nameEn":"Test"}' "$target")
+            case "$status" in 404|405) ;; *) echo "Unexpected write response: $status"; exit 1 ;; esac
+          done
+          status=$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -sS -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' -d '{"active":false}' https://localhost:8443/api/platform/organizations/11111111-1111-4111-8111-111111111111/status)
+          case "$status" in 404|405) ;; *) echo "Unexpected lifecycle response: $status"; exit 1 ;; esac
+          status=$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"subject":"disabled"}' https://localhost:8443/api/platform/users)
+          case "$status" in 404|405) ;; *) echo "Unexpected user registration response: $status"; exit 1 ;; esac
+          status=$(curl --cacert "$TLS_DIRECTORY/fullchain.pem" -sS -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' -d '{"userId":"44444444-4444-4444-8444-444444444444","active":true}' https://localhost:8443/api/platform/organizations/11111111-1111-4111-8111-111111111111/manager)
+          case "$status" in 404|405) ;; *) echo "Unexpected manager assignment response: $status"; exit 1 ;; esac
+      - name: Pilot logs
+        if: failure()
+        run: docker compose -f deployment/docker-compose.pilot.yml logs --no-color
+      - name: Stop pilot
+        if: always()
+        run: docker compose -f deployment/docker-compose.pilot.yml down --volumes
+
+  recovery-schema-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Generate disposable PostgreSQL credentials
+        run: |
+          set -eu
+          admin=$(openssl rand -hex 24)
+          runtime=$(openssl rand -hex 24)
+          echo "::add-mask::$admin"
+          echo "::add-mask::$runtime"
+          echo "MSALAWI_E2E_DB_PASSWORD=$admin" >> "$GITHUB_ENV"
+          echo "MSALAWI_E2E_RUNTIME_PASSWORD=$runtime" >> "$GITHUB_ENV"
+          echo "MSALAWI_E2E_TLS_DIRECTORY=$RUNNER_TEMP/msalawi-recovery-tls" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/msalawi-recovery-tls"
+      - name: Start disposable PostgreSQL only
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --wait postgres
+      - name: Migrate and seed synthetic institutions and restricted login
+        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql deployment/database/runtime-organization-governance.sql deployment/database/runtime-organization-unit-management.sql deployment/database/runtime-organization-workforce.sql deployment/database/runtime-organization-approvals.sql deployment/database/runtime-governance-register.sql
+      - name: Independently verify restored schema, ACLs and seeded rows
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml exec -T -e MSALAWI_RESTORE_SCHEMA_PREFLIGHT=1 postgres sh -s < tests/Identity.E2E/restore-drill.sh
+      - name: Destroy synthetic lab
+        if: always()
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml down -v --remove-orphans
+
+  identity-browser:
+    # Pin the runner OS supported by the pinned browser automation version.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Generate disposable lab configuration and trust CA
+        run: |
+          set -eu
+          tls="$RUNNER_TEMP/msalawi-identity-tls"
+          mkdir -p "$tls"
+          admin=$(openssl rand -hex 24)
+          runtime=$(openssl rand -hex 24)
+          echo "::add-mask::$admin"
+          echo "::add-mask::$runtime"
+          echo "MSALAWI_E2E_DB_PASSWORD=$admin" >> "$GITHUB_ENV"
+          echo "MSALAWI_E2E_RUNTIME_PASSWORD=$runtime" >> "$GITHUB_ENV"
+          echo "MSALAWI_E2E_TLS_DIRECTORY=$tls" >> "$GITHUB_ENV"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=MSALAWI-Identity-Lab-CA -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$tls/ca.key" -out "$tls/ca.crt"
+          openssl req -newkey rsa:2048 -nodes -subj /CN=portal.msalawi.test -keyout "$tls/privkey.pem" -out "$tls/leaf.csr"
+          printf 'subjectAltName=DNS:portal.msalawi.test,DNS:identity.msalawi.test\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' > "$tls/leaf.ext"
+          openssl x509 -req -in "$tls/leaf.csr" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" -CAcreateserial -days 1 -extfile "$tls/leaf.ext" -out "$tls/fullchain.pem"
+          rm -f "$tls/ca.key" "$tls/leaf.csr"
+          echo '127.0.0.1 portal.msalawi.test identity.msalawi.test' | sudo tee -a /etc/hosts
+          sudo cp "$tls/ca.crt" /usr/local/share/ca-certificates/msalawi-identity-lab.crt
+          sudo update-ca-certificates
+      - name: Start disposable PostgreSQL
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --wait postgres
+      - name: Migrate and seed synthetic institutions and restricted login
+        run: dotnet run --project tests/Identity.E2E/Provisioner/Provisioner.csproj --configuration Release -- deployment/database/runtime-privileges.sql deployment/database/runtime-platform-writes.sql deployment/database/runtime-platform-users.sql deployment/database/runtime-platform-managers.sql deployment/database/runtime-organization-staff.sql deployment/database/runtime-organization-profiles.sql deployment/database/runtime-organization-governance.sql deployment/database/runtime-organization-unit-management.sql deployment/database/runtime-organization-workforce.sql deployment/database/runtime-organization-approvals.sql deployment/database/runtime-governance-register.sql
+      - name: Opt in revision writes for this disposable browser lab only
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres psql -U msalawi_migrator -d msalawi_identity_e2e -v ON_ERROR_STOP=1 < deployment/database/runtime-governance-revision-writes.sql
+      - name: Build and start local OIDC lab
+        env:
+          MSALAWI_E2E_REVISION_WRITES: "true"
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml up -d --build
+      - name: Verify trusted TLS and real discovery metadata
+        run: |
+          set -eu
+          curl --cacert "$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" --fail --retry 45 --retry-all-errors --retry-delay 2 --connect-timeout 5 --max-time 10 https://identity.msalawi.test:8443/realms/msalawi-e2e/.well-known/openid-configuration -o /tmp/oidc-discovery.json
+          python3 - <<'PY'
+          import json
+          with open('/tmp/oidc-discovery.json') as f:
+              metadata = json.load(f)
+          assert metadata['issuer'] == 'https://identity.msalawi.test:8443/realms/msalawi-e2e'
+          assert 'S256' in metadata['code_challenge_methods_supported']
+          PY
+          curl --cacert "$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" -fsS https://portal.msalawi.test:8443/ -o /tmp/oidc-portal.html
+          grep -q 'id="root"' /tmp/oidc-portal.html
+          test "$(curl --cacert "$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" -sS -o /dev/null -w '%{http_code}' https://identity.msalawi.test:8443/admin/)" = 404
+      - name: Install browser automation and trust lab CA
+        working-directory: tests/Identity.E2E
+        run: |
+          npm install --no-audit --no-fund --no-package-lock
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y libnss3-tools
+          mkdir -p "$HOME/.pki/nssdb"
+          if [ ! -f "$HOME/.pki/nssdb/cert9.db" ]; then certutil -N -d "sql:$HOME/.pki/nssdb" --empty-password; fi
+          certutil -A -d "sql:$HOME/.pki/nssdb" -n MSALAWI-Identity-Lab-CA -t "C,," -i "$MSALAWI_E2E_TLS_DIRECTORY/ca.crt"
+      - name: Exercise real browser organization lifecycle and tenant isolation
+        timeout-minutes: 3
+        working-directory: tests/Identity.E2E
+        run: NODE_EXTRA_CA_CERTS="$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" timeout --kill-after=10s 160s npm test
+      - name: Exercise real browser account lifecycle and protected owner
+        timeout-minutes: 3
+        working-directory: tests/Identity.E2E
+        run: NODE_EXTRA_CA_CERTS="$MSALAWI_E2E_TLS_DIRECTORY/ca.crt" timeout --kill-after=10s 160s npm run test:accounts
+      - name: Verify browser mutations and immutable before-after audit
+        run: |
+          set -eu
+          docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres psql -U msalawi_migrator -d msalawi_identity_e2e -v ON_ERROR_STOP=1 <<'SQL'
+          DO $verify$
+          DECLARE org_id uuid;
+          BEGIN
+            SELECT id INTO STRICT org_id FROM public.organizations WHERE name_en='Pilot Browser Updated';
+            IF (SELECT count(*) FROM public.platform_audit_events WHERE organization_id=org_id
+                AND actor_id='33333333-3333-4333-8333-333333333333'
+                AND action='platform.organization.created' AND old_name_en IS NULL
+                AND new_name_en='Pilot Browser Created') <> 1 THEN
+              RAISE EXCEPTION 'Create audit missing';
+            END IF;
+            IF (SELECT count(*) FROM public.platform_audit_events WHERE organization_id=org_id
+                AND actor_id='33333333-3333-4333-8333-333333333333'
+                AND action='platform.organization.updated' AND old_name_en='Pilot Browser Created'
+                AND new_name_en='Pilot Browser Updated') <> 1 THEN
+              RAISE EXCEPTION 'Update audit missing';
+            END IF;
+            IF NOT (SELECT active FROM public.organizations WHERE id='11111111-1111-4111-8111-111111111111')
+               OR (SELECT count(*) FROM public.platform_audit_events
+                   WHERE organization_id='11111111-1111-4111-8111-111111111111'
+                   AND actor_id='33333333-3333-4333-8333-333333333333'
+                   AND action='platform.organization.status_changed' AND old_active AND NOT new_active) <> 1
+               OR (SELECT count(*) FROM public.platform_audit_events
+                   WHERE organization_id='11111111-1111-4111-8111-111111111111'
+                   AND actor_id='33333333-3333-4333-8333-333333333333'
+                   AND action='platform.organization.status_changed' AND NOT old_active AND new_active) <> 1 THEN
+              RAISE EXCEPTION 'Lifecycle audit or final state invalid';
+            END IF;
+            IF (SELECT count(*) FROM public.platform_user_audit_events
+                WHERE action='platform.owner.bootstrapped' AND actor_id='33333333-3333-4333-8333-333333333333'
+                  AND target_id=actor_id AND NOT new_suspended) <> 1
+                OR NOT (SELECT platform_protected FROM public.user_accounts WHERE id='33333333-3333-4333-8333-333333333333')
+                OR (SELECT count(*) FROM public.platform_user_audit_events e JOIN public.user_accounts u ON u.id=e.target_id
+                    WHERE u.subject='99999999-9999-4999-8999-999999999999' AND
+                    e.actor_id='33333333-3333-4333-8333-333333333333' AND
+                    ((e.action='platform.user.registered' AND e.old_suspended IS NULL AND e.new_suspended)
+                    OR (e.action='platform.user.status_changed' AND e.old_suspended AND NOT e.new_suspended))) <> 2
+                OR (SELECT count(*) FROM public.platform_user_audit_events
+                    WHERE target_id='44444444-4444-4444-8444-444444444444' AND action='platform.user.status_changed') <> 2
+                OR EXISTS(SELECT 1 FROM public.user_accounts u JOIN public.organization_memberships m ON m.user_id=u.id
+                    WHERE u.subject='99999999-9999-4999-8999-999999999999' AND m.tenant_id<>'22222222-2222-4222-8222-222222222222')
+                OR EXISTS(SELECT 1 FROM public.user_accounts u JOIN public.role_assignments a ON a.user_id=u.id
+                    WHERE u.subject='99999999-9999-4999-8999-999999999999' AND a.active)
+                OR EXISTS(SELECT 1 FROM public.user_accounts u JOIN public.platform_permission_grants g ON g.user_id=u.id
+                    WHERE u.subject='99999999-9999-4999-8999-999999999999')
+                OR has_function_privilege('msalawi_runtime','public.bootstrap_platform_owner(text,text,uuid,uuid)','EXECUTE')
+                OR has_table_privilege('msalawi_runtime','public.user_accounts','UPDATE')
+                OR has_table_privilege('msalawi_runtime','public.platform_user_audit_events','INSERT') THEN
+              RAISE EXCEPTION 'Account lifecycle audit or privilege boundary invalid';
+            END IF;
+            IF (SELECT count(*) FROM public.platform_manager_audit_events e JOIN public.user_accounts u ON u.id=e.target_id
+                WHERE u.subject='99999999-9999-4999-8999-999999999999'
+                  AND e.tenant_id='22222222-2222-4222-8222-222222222222'
+                  AND e.actor_id='33333333-3333-4333-8333-333333333333'
+                  AND ((e.old_active IS NULL AND e.new_active AND e.membership_created)
+                    OR (e.old_active AND NOT e.new_active AND NOT e.membership_created))) <> 2
+               OR (SELECT count(*) FROM public.role_permissions WHERE tenant_id='22222222-2222-4222-8222-222222222222' AND role_id='a0120000-0000-4000-8000-000000000012') <> 4
+               OR has_table_privilege('msalawi_runtime','public.role_assignments','UPDATE')
+               OR has_table_privilege('msalawi_runtime','public.organization_memberships','INSERT')
+               OR has_table_privilege('msalawi_runtime','public.platform_manager_audit_events','INSERT') THEN
+              RAISE EXCEPTION 'Manager appointment or revocation journal/privilege boundary invalid';
+            END IF;
+            IF (SELECT count(*) FROM public.organization_staff_audit_events e JOIN public.user_accounts u ON u.id=e.actor_id
+                WHERE u.subject='99999999-9999-4999-8999-999999999999'
+                  AND e.target_id='44444444-4444-4444-8444-444444444444'
+                  AND e.tenant_id='22222222-2222-4222-8222-222222222222'
+                  AND ((e.old_active IS NULL AND e.new_active AND e.membership_created)
+                    OR (e.old_active AND NOT e.new_active AND NOT e.membership_created))) <> 2
+               OR (SELECT count(*) FROM public.role_permissions WHERE tenant_id='22222222-2222-4222-8222-222222222222'
+                    AND role_id='a0130000-0000-4000-8000-000000000013') <> 4
+               OR EXISTS(SELECT 1 FROM public.role_assignments WHERE tenant_id='22222222-2222-4222-8222-222222222222'
+                    AND role_id='a0130000-0000-4000-8000-000000000013' AND active)
+               OR NOT EXISTS(SELECT 1 FROM public.role_assignments WHERE tenant_id='11111111-1111-4111-8111-111111111111'
+                    AND user_id='44444444-4444-4444-8444-444444444444' AND active)
+               OR has_table_privilege('msalawi_runtime','public.organization_staff_audit_events','INSERT') THEN
+              RAISE EXCEPTION 'Staff delegation journal or scope invalid';
+            END IF;
+            IF (SELECT count(*) FROM public.organization_profile_audit_events e JOIN public.user_accounts u ON u.id=e.actor_id
+                WHERE u.subject='99999999-9999-4999-8999-999999999999'
+                  AND e.target_id='44444444-4444-4444-8444-444444444444'
+                  AND e.tenant_id='22222222-2222-4222-8222-222222222222'
+                  AND e.profile='structure' AND NOT e.membership_created
+                  AND ((e.old_active IS NULL AND e.new_active) OR (e.old_active AND NOT e.new_active))) <> 2
+               OR (SELECT count(*) FROM public.organization_profile_audit_events e JOIN public.user_accounts u ON u.id=e.actor_id
+                WHERE u.subject='99999999-9999-4999-8999-999999999999'
+                  AND e.target_id='44444444-4444-4444-8444-444444444444'
+                  AND e.tenant_id='22222222-2222-4222-8222-222222222222'
+                  AND e.profile='workforce' AND NOT e.membership_created
+                  AND ((e.old_active IS NULL AND e.new_active) OR (e.old_active AND NOT e.new_active))) <> 2
+               OR (SELECT count(*) FROM public.role_permissions WHERE tenant_id='22222222-2222-4222-8222-222222222222'
+                    AND role_id='a0140000-0000-4000-8000-000000000014') <> 2
+               OR (SELECT count(*) FROM public.role_permissions WHERE tenant_id='22222222-2222-4222-8222-222222222222'
+                    AND role_id='b0140000-0000-4000-8000-000000000014') <> 3
+               OR EXISTS(SELECT 1 FROM public.role_assignments WHERE tenant_id='22222222-2222-4222-8222-222222222222'
+                    AND role_id IN ('a0140000-0000-4000-8000-000000000014','b0140000-0000-4000-8000-000000000014') AND active)
+               OR has_table_privilege('msalawi_runtime','public.organization_profile_audit_events','INSERT') THEN
+              RAISE EXCEPTION 'Specialized profile journal or permission scope invalid';
+            END IF;
+            IF NOT has_function_privilege('msalawi_runtime','public.read_organization_governance(text,text,uuid,uuid,integer,integer)','EXECUTE')
+               OR has_table_privilege('msalawi_runtime','public.platform_manager_audit_events','SELECT')
+               OR has_table_privilege('msalawi_runtime','public.organization_staff_audit_events','SELECT')
+               OR has_table_privilege('msalawi_runtime','public.organization_profile_audit_events','SELECT') THEN
+              RAISE EXCEPTION 'Governance read privilege boundary invalid';
+            END IF;
+            IF (SELECT count(*) FROM public.organization_units WHERE tenant_id='22222222-2222-4222-8222-222222222222'
+                AND code IN ('PILOT-ADMIN','PILOT-SECTION') AND NOT active)<>2
+               OR NOT EXISTS(SELECT 1 FROM public.organization_units c JOIN public.organization_units p
+                ON c.tenant_id=p.tenant_id AND c.parent_id=p.id WHERE c.tenant_id='22222222-2222-4222-8222-222222222222'
+                AND c.code='PILOT-SECTION' AND c.revision=3 AND p.code='PILOT-ADMIN' AND p.revision=2)
+               OR (SELECT count(*) FROM public.organization_unit_audit_events e JOIN public.organization_units u
+                ON u.tenant_id=e.tenant_id AND u.id=e.unit_id WHERE u.code IN ('PILOT-ADMIN','PILOT-SECTION'))<>5
+               OR has_table_privilege('msalawi_runtime','public.organization_units','UPDATE')
+               OR has_table_privilege('msalawi_runtime','public.organization_units','INSERT')
+               OR has_table_privilege('msalawi_runtime','public.organization_unit_audit_events','SELECT')
+               OR has_table_privilege('msalawi_runtime','public.organization_unit_audit_events','INSERT') THEN
+              RAISE EXCEPTION 'Unit management persistence or privilege boundary invalid';
+            END IF;
+            IF NOT EXISTS(SELECT 1 FROM public.positions p JOIN public.job_titles t ON t.tenant_id=p.tenant_id AND t.id=p.job_title_id
+                JOIN public.organization_units u ON u.tenant_id=p.tenant_id AND u.id=p.unit_id
+                WHERE p.tenant_id='22222222-2222-4222-8222-222222222222' AND p.code='PILOT-WF-POS'
+                AND t.code='PILOT-WF-TITLE' AND t.grade='P2' AND t.revision=3 AND p.revision=4 AND NOT p.active AND NOT t.active
+                AND u.code='PILOT-B-OPS')
+               OR (SELECT count(*) FROM public.organization_workforce_audit_events WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>13
+               OR (SELECT count(*) FROM public.organization_workforce_audit_events WHERE action='assigned'
+                AND before_state->>'assigned'='false' AND after_state->>'assigned'='true')<>4
+               OR (SELECT count(*) FROM public.organization_workforce_audit_events WHERE action='released'
+                AND before_state->>'assigned'='true' AND after_state->>'assigned'='false')<>4
+               OR EXISTS(SELECT 1 FROM public.organization_position_occupancies)
+               OR has_table_privilege('msalawi_runtime','public.organization_position_occupancies','SELECT')
+               OR has_table_privilege('msalawi_runtime','public.organization_position_occupancies','INSERT')
+               OR has_table_privilege('msalawi_runtime','public.organization_workforce_audit_events','SELECT')
+               OR has_table_privilege('msalawi_runtime','public.organization_workforce_audit_events','INSERT')
+               OR has_table_privilege('msalawi_runtime','public.positions','UPDATE')
+               OR has_table_privilege('msalawi_runtime','public.job_titles','UPDATE') THEN
+              RAISE EXCEPTION 'Workforce persistence, occupancy, audit or privilege boundary invalid';
+            END IF;
+            IF NOT EXISTS(SELECT 1 FROM public.organization_approval_requests r
+                JOIN public.organization_approval_policies p ON p.tenant_id=r.tenant_id AND p.id=r.policy_id
+                JOIN public.user_accounts u ON u.id=r.requester_id
+                WHERE r.tenant_id='22222222-2222-4222-8222-222222222222' AND p.code='PILOT-APPROVAL' AND NOT p.active
+                AND r.state='approved' AND r.revision=3 AND u.subject='99999999-9999-4999-8999-999999999999'
+                AND r.reviewer_id='a1800000-0000-4000-8000-000000000003' AND r.approver_id='a1800000-0000-4000-8000-000000000002')
+                OR (SELECT count(*) FROM public.organization_approval_audit_events WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>7
+                OR NOT EXISTS(SELECT 1 FROM public.organization_approval_delegations WHERE revoked_at IS NOT NULL
+                    AND principal_id='a1800000-0000-4000-8000-000000000001' AND delegate_id='a1800000-0000-4000-8000-000000000003')
+                OR has_table_privilege('msalawi_runtime','public.organization_approval_requests','SELECT')
+                OR has_table_privilege('msalawi_runtime','public.organization_approval_policies','UPDATE')
+                OR has_table_privilege('msalawi_runtime','public.organization_approval_delegations','SELECT')
+                OR has_table_privilege('msalawi_runtime','public.organization_approval_audit_events','SELECT') THEN
+              RAISE EXCEPTION 'Approval workflow persistence, separation or privilege boundary invalid';
+            END IF;
+            IF NOT EXISTS(SELECT 1 FROM public.organization_governance_revision_links l
+                JOIN public.organization_governance_resolutions r ON r.tenant_id=l.tenant_id AND r.id=l.predecessor_id
+                JOIN public.organization_governance_resolutions n ON n.tenant_id=l.tenant_id AND n.id=l.new_resolution_id
+                WHERE l.tenant_id='22222222-2222-4222-8222-222222222222'
+                  AND l.root_resolution_id=r.id AND r.code='PILOT-RESOLUTION' AND r.progress=100 AND r.revision=2
+                  AND n.code='PILOT-RESOLUTION-V2' AND n.progress=0 AND n.revision=1
+                  AND l.lineage_version=2 AND l.predecessor_version=2 AND l.prior_progress=100 AND l.kind='correction'
+                  AND l.external_authority_reference='PILOT-AUTHORITY-02' AND l.reason='Synthetic revised correction reason.')
+                OR (SELECT count(*) FROM public.organization_governance_revision_links WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>1
+                OR has_table_privilege('msalawi_runtime','public.organization_governance_revision_links','INSERT')
+                OR has_table_privilege('msalawi_runtime','public.organization_governance_resolutions','UPDATE') THEN
+              RAISE EXCEPTION 'Browser revision lineage, preserved progress or privilege boundary invalid';
+            END IF;
+            IF EXISTS (SELECT 1 FROM public.organizations WHERE name_en='Denied member write') THEN
+              RAISE EXCEPTION 'Denied member write persisted';
+            END IF;
+            IF has_table_privilege('msalawi_runtime','public.organizations','INSERT')
+               OR has_table_privilege('msalawi_runtime','public.organizations','UPDATE')
+               OR has_table_privilege('msalawi_runtime','public.platform_audit_events','INSERT')
+               OR has_table_privilege('msalawi_runtime','public.platform_permission_grants','UPDATE') THEN
+              RAISE EXCEPTION 'Runtime has an unexpected direct write grant';
+            END IF;
+          END;
+          $verify$;
+          SQL
+      - name: Withdraw candidate revision execution before backup exercise
+        run: |
+          docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres psql -U msalawi_migrator -d msalawi_identity_e2e -v ON_ERROR_STOP=1 <<'SQL'
+          REVOKE EXECUTE ON FUNCTION public.prepare_organization_governance_revision(text,text,uuid,uuid,uuid,uuid) FROM msalawi_runtime;
+          REVOKE EXECUTE ON FUNCTION public.apply_organization_governance_revision(text,text,uuid,uuid,uuid,integer,integer,text,jsonb,uuid) FROM msalawi_runtime;
+          SQL
+      - name: Rehearse isolated backup restoration and security integrity (synthetic only)
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres sh -s < tests/Identity.E2E/restore-drill.sh
+      - name: Diagnostic account and revision journal counts (synthetic lab only)
+        if: failure()
+        run: |
+          docker compose -f deployment/docker-compose.identity-e2e.yml exec -T postgres psql -U msalawi_migrator -d msalawi_identity_e2e -v ON_ERROR_STOP=1 -c "SELECT action,count(*) FROM public.platform_user_audit_events GROUP BY action ORDER BY action; SELECT count(*) AS synthetic_revision_links FROM public.organization_governance_revision_links WHERE tenant_id='22222222-2222-4222-8222-222222222222';"
+      - name: Lab logs
+        if: failure()
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml logs --no-color --tail 120
+      - name: Destroy disposable lab
+        if: always()
+        run: docker compose -f deployment/docker-compose.identity-e2e.yml down --volumes

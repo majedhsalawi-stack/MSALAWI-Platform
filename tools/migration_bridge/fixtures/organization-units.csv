@@ -1,0 +1,9 @@
+external_id,code,name_ar,name_en,parent_external_id,active
+SYN-U-ROOT,ROOT,وحدة تجريبية,Demo root,,true
+SYN-U-OPS,OPS,العمليات التجريبية,Demo operations,SYN-U-ROOT,true
+SYN-U-OPS,ops,العمليات التجريبية,Demo operations,SYN-U-ROOT,true
+SYN-U-OFF,OFF,وحدة غير نشطة,Demo inactive,SYN-U-ROOT,false
+SYN-U-ORPHAN,ORPHAN,وحدة بلا أصل,Demo orphan,SYN-U-MISSING,true
+SYN-U-CYCLEA,CYCLEA,حلقة أولى,Demo cycle A,SYN-U-CYCLEB,true
+SYN-U-CYCLEB,CYCLEB,حلقة ثانية,Demo cycle B,SYN-U-CYCLEA,true
+SYN-U-FORM,FORM,=DEMO,Formula-like synthetic,,true
